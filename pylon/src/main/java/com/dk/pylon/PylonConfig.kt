@@ -14,6 +14,9 @@ internal object PylonConfig {
 
     const val DEFAULT_LOG_TRACE_DURATION_SECONDS: Long = 5 * 60L
     const val DEFAULT_JANK_THRESHOLD_MILLIS: Long = 200L
+    const val DEFAULT_ANR_RETENTION_DAYS: Long = 7L
+    const val DEFAULT_ANR_STALL_THRESHOLD_MILLIS: Long = 3_000L
+    const val DEFAULT_ANR_SUSPECT_THRESHOLD_MILLIS: Long = 5_000L
 
     /**
      * How long events stay in the live log files, in seconds.
@@ -41,8 +44,131 @@ internal object PylonConfig {
             field = value.coerceAtLeast(1L)
         }
 
+    /**
+     * How much ANR evidence may be collected. The watchdog always runs; the
+     * higher levels add confirmation and intrusive techniques.
+     *
+     * Defaults to [PylonAnrMode.MAXIMUM] because Pylon is a development tool:
+     * it is meant to run in debug builds where a SIGQUIT takeover and a guard
+     * process are acceptable. [anrAllowInRelease] decides what happens when
+     * the same code ends up in a non-debuggable build.
+     */
+    @Volatile
+    var anrMode: PylonAnrMode = PylonAnrMode.MAXIMUM
+
+    /**
+     * Allows the intrusive ANR techniques in a non-debuggable build.
+     *
+     * Like LeakCanary, the expensive and process-wide parts of [PylonAnrMode.MAXIMUM]
+     * (SIGQUIT takeover, ART trace hook, guard process) are meant for
+     * development. When this stays `false` in a release build, the effective
+     * mode is downgraded to [PylonAnrMode.ENHANCED] and the downgrade is
+     * written to `anr.log`.
+     */
+    @Volatile
+    var anrAllowInRelease: Boolean = false
+
+    /**
+     * How many days of `anr_<time>/` archives are kept. This is the only
+     * retention knob the host has to think about; log lines inside the live
+     * files follow [logTraceDurationSeconds].
+     *
+     * Values below 1 day are clamped to 1 day.
+     */
+    @Volatile
+    var anrRetentionDays: Long = DEFAULT_ANR_RETENTION_DAYS
+        set(value) {
+            field = value.coerceAtLeast(1L)
+        }
+
+    /**
+     * Main-thread silence that is already suspicious in the foreground, in
+     * milliseconds. At this point a `long_stall` entry is written.
+     *
+     * Service ANRs scale this value by 3 and background stalls are not
+     * collected in real time at all.
+     */
+    @Volatile
+    var anrStallThresholdMillis: Long = DEFAULT_ANR_STALL_THRESHOLD_MILLIS
+        set(value) {
+            field = value.coerceAtLeast(100L)
+        }
+
+    /**
+     * Silence that upgrades the current stall to `suspected`, in milliseconds.
+     * Clamped to at least [anrStallThresholdMillis] when read.
+     */
+    @Volatile
+    var anrSuspectThresholdMillis: Long = DEFAULT_ANR_SUSPECT_THRESHOLD_MILLIS
+        set(value) {
+            field = value.coerceAtLeast(100L)
+        }
+
+    /**
+     * Whether `Looper.setMessageLogging` is used to record the messages the
+     * main thread is about to dispatch.
+     *
+     * It is the only way to answer "what was it doing", but the platform builds
+     * a string for every dispatched message while a printer is installed. Turn
+     * it off when a profile shows the cost, at the price of losing the message
+     * history in `anr.log`.
+     *
+     * Read once, when the ANR monitor is installed.
+     */
+    @Volatile
+    var anrMessageLoggingEnabled: Boolean = true
+
+    /**
+     * Whether stalls are also collected while the process is in the
+     * background.
+     *
+     * Background ANRs show no dialog and use much longer system budgets, so a
+     * production tracker would drop them. Pylon is a development tool and
+     * therefore keeps them by default, with background thresholds scaled up
+     * and `tier: background` written into the record.
+     */
+    @Volatile
+    var anrIncludeBackground: Boolean = true
+
+    /**
+     * Whether a stall is confirmed in-process (`confirmed_a`).
+     *
+     * Three probes are tried while the main thread is blocked:
+     * `getProcessesInErrorState()` (public since API 24), the hidden
+     * `RunningAppProcessInfo.notResponding` flag, and the CPU time the ART
+     * `Signal Catcher` thread spent dumping a trace. All are best effort, so a
+     * negative result never downgrades a record.
+     *
+     * The binder probe runs at most every [PylonAnrMonitor] confirmation
+     * interval, and only after the suspect threshold. Turn it off when even
+     * that traffic is unwanted.
+     */
+    @Volatile
+    var anrConfirmInProcess: Boolean = true
+
+    /**
+     * Whether `ApplicationExitInfo` is reconciled on the next launch
+     * (`confirmed_b`). Android 11+ only; older platforms skip the layer.
+     *
+     * When the system kills the process for an ANR, the history is the only
+     * evidence that survives. Reconciliation writes one `anr.log` record per
+     * previously unseen `REASON_ANR` death and saves the platform trace when
+     * the device kept one.
+     */
+    @Volatile
+    var anrExitInfoEnabled: Boolean = true
+
     internal fun reset() {
         logTraceDurationSeconds = DEFAULT_LOG_TRACE_DURATION_SECONDS
         jankThresholdMillis = DEFAULT_JANK_THRESHOLD_MILLIS
+        anrMode = PylonAnrMode.MAXIMUM
+        anrAllowInRelease = false
+        anrRetentionDays = DEFAULT_ANR_RETENTION_DAYS
+        anrStallThresholdMillis = DEFAULT_ANR_STALL_THRESHOLD_MILLIS
+        anrSuspectThresholdMillis = DEFAULT_ANR_SUSPECT_THRESHOLD_MILLIS
+        anrMessageLoggingEnabled = true
+        anrIncludeBackground = true
+        anrConfirmInProcess = true
+        anrExitInfoEnabled = true
     }
 }

@@ -2,6 +2,7 @@ package com.dk.pylon.log
 
 import android.content.Context
 import android.util.Log
+import com.dk.pylon.PylonAnomaly
 import com.dk.pylon.PylonConfig
 import java.io.File
 import java.io.FileOutputStream
@@ -57,6 +58,17 @@ internal object PylonLog {
     private const val TIME_PATTERN = "yyyy-MM-dd HH:mm:ss.SSS"
     private const val FOLDER_TIME_PATTERN = "yyyyMMdd_HHmmss"
 
+    /** Length of the `yyyyMMdd_HHmmss` part of an archive folder name. */
+    private const val FOLDER_STAMP_LENGTH = 15
+
+    private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
+
+    /**
+     * Hard cap per anomaly type so a long retention window cannot fill the
+     * device when entries are unusually large.
+     */
+    private const val MAX_ARCHIVE_BYTES_PER_ANOMALY = 64L * 1024L * 1024L
+
     private val lock = Any()
     private val timeFormat = SimpleDateFormat(TIME_PATTERN, Locale.US)
     private val folderTimeFormat = SimpleDateFormat(FOLDER_TIME_PATTERN, Locale.US)
@@ -104,6 +116,7 @@ internal object PylonLog {
             pendingDirectory(root).mkdirs()
             pending.clear()
             pendingChars = 0
+            pruneArchivesLocked(root)
         }
         if (scheduleFlush) startScheduler()
     }
@@ -264,6 +277,7 @@ internal object PylonLog {
                     file.delete()
                 }
             }
+            pruneArchivesLocked(root)
             return archive
         }
     }
@@ -386,6 +400,72 @@ internal object PylonLog {
         val seconds = PylonConfig.logTraceDurationSeconds
             .coerceIn(1L, Long.MAX_VALUE / 1000L)
         return seconds * 1000L
+    }
+
+    /**
+     * Per-anomaly archive retention in days, or `null` when archives of that
+     * type are kept until the host deletes them.
+     */
+    private fun archiveRetentionDays(anomaly: PylonAnomaly): Long? = when (anomaly) {
+        PylonAnomaly.ANR -> PylonConfig.anrRetentionDays
+        else -> null
+    }
+
+    /**
+     * Deletes archives that fell out of their retention window.
+     *
+     * Archive folders are named `<code>_<yyyyMMdd_HHmmss>[_n]`, so their age is
+     * read from the name. File timestamps are not used because they are copied
+     * from the source on some devices and from the archive time on others.
+     */
+    private fun pruneArchivesLocked(root: File) {
+        val now = System.currentTimeMillis()
+        val directories = root.listFiles().orEmpty().filter { it.isDirectory }
+
+        PylonAnomaly.entries.forEach { anomaly ->
+            val retentionDays = archiveRetentionDays(anomaly) ?: return@forEach
+            val prefix = anomaly.code + "_"
+            val cutoff = now - retentionDays * MILLIS_PER_DAY
+
+            val archives = directories
+                .mapNotNull { directory ->
+                    if (!directory.name.startsWith(prefix)) return@mapNotNull null
+                    archiveTimeOf(directory.name, prefix)?.let { directory to it }
+                }
+                .sortedBy { it.second }
+
+            val kept = ArrayList<Pair<File, Long>>(archives.size)
+            archives.forEach { entry ->
+                if (entry.second < cutoff) {
+                    entry.first.deleteRecursively()
+                } else {
+                    kept.add(entry)
+                }
+            }
+
+            var totalBytes = kept.sumOf { directoryBytes(it.first) }
+            var index = 0
+            // The newest archive always survives, even when it alone is too big.
+            while (totalBytes > MAX_ARCHIVE_BYTES_PER_ANOMALY && index < kept.size - 1) {
+                val directory = kept[index++].first
+                totalBytes -= directoryBytes(directory)
+                directory.deleteRecursively()
+            }
+        }
+    }
+
+    private fun archiveTimeOf(name: String, prefix: String): Long? {
+        if (name.length < prefix.length + FOLDER_STAMP_LENGTH) return null
+        val stamp = name.substring(prefix.length, prefix.length + FOLDER_STAMP_LENGTH)
+        return runCatching { folderTimeFormat.parse(stamp)?.time }.getOrNull()
+    }
+
+    private fun directoryBytes(directory: File): Long {
+        var total = 0L
+        directory.listFiles().orEmpty().forEach { file ->
+            total += if (file.isDirectory) directoryBytes(file) else file.length()
+        }
+        return total
     }
 
     private fun File.appendFrom(source: File) {

@@ -45,6 +45,8 @@ class MainActivity : ComponentActivity() {
                         Spacer(modifier = Modifier.height(16.dp))
                         JankDemoButton()
                         Spacer(modifier = Modifier.height(16.dp))
+                        AnrDemoButton()
+                        Spacer(modifier = Modifier.height(16.dp))
                         ComponentDemoButtons()
                     }
                 }
@@ -111,6 +113,21 @@ private fun JankDemoButton() {
         }
     ) {
         Text("Trigger jank (500ms)")
+    }
+}
+
+@Composable
+private fun AnrDemoButton() {
+    Button(
+        onClick = {
+            // Blocks the main thread past the default 3s / 5s thresholds so
+            // PylonAnrMonitor writes `long_stall` and then `suspected` to
+            // anr.log. Six seconds also exceeds the system input-dispatch
+            // budget, so a device with a visible window may raise a real ANR.
+            Thread.sleep(6_000L)
+        }
+    ) {
+        Text("Trigger ANR (6s block)")
     }
 }
 

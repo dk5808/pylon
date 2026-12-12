@@ -8,8 +8,11 @@ import android.content.pm.ApplicationInfo
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import com.dk.pylon.PylonAnrMode
 import com.dk.pylon.PylonConfig
+import com.dk.pylon.log.PylonLog
 import com.dk.pylon.tracking.PylonEventTracker
+import com.dk.pylon.tracking.anr.PylonAnrMonitor
 
 /**
  * Initializes [PylonLog] and the runtime event tracker as early as possible.
@@ -33,6 +36,7 @@ internal class PylonLogInitializer : ContentProvider() {
         PylonLog.init(appContext)
         PylonLog.setLogcatEnabled(isDebuggable(appContext))
         PylonUncaughtExceptionHandler.install()
+        PylonAnrMonitor.install(appContext)
         (appContext as? Application)?.let(PylonEventTracker::install)
         return true
     }
@@ -72,6 +76,42 @@ internal class PylonLogInitializer : ContentProvider() {
                         PylonConfig.jankThresholdMillis =
                             values.getLong(RESULT_JANK_THRESHOLD_MILLIS)
                     }
+                    if (values.containsKey(RESULT_ANR_MODE)) {
+                        PylonAnrMode.fromWire(values.getString(RESULT_ANR_MODE))
+                            ?.let { PylonConfig.anrMode = it }
+                    }
+                    if (values.containsKey(RESULT_ANR_RETENTION_DAYS)) {
+                        PylonConfig.anrRetentionDays =
+                            values.getLong(RESULT_ANR_RETENTION_DAYS)
+                    }
+                    if (values.containsKey(RESULT_ANR_STALL_THRESHOLD_MILLIS)) {
+                        PylonConfig.anrStallThresholdMillis =
+                            values.getLong(RESULT_ANR_STALL_THRESHOLD_MILLIS)
+                    }
+                    if (values.containsKey(RESULT_ANR_SUSPECT_THRESHOLD_MILLIS)) {
+                        PylonConfig.anrSuspectThresholdMillis =
+                            values.getLong(RESULT_ANR_SUSPECT_THRESHOLD_MILLIS)
+                    }
+                    if (values.containsKey(RESULT_ANR_MESSAGE_LOGGING)) {
+                        PylonConfig.anrMessageLoggingEnabled =
+                            values.getBoolean(RESULT_ANR_MESSAGE_LOGGING)
+                    }
+                    if (values.containsKey(RESULT_ANR_ALLOW_IN_RELEASE)) {
+                        PylonConfig.anrAllowInRelease =
+                            values.getBoolean(RESULT_ANR_ALLOW_IN_RELEASE)
+                    }
+                    if (values.containsKey(RESULT_ANR_INCLUDE_BACKGROUND)) {
+                        PylonConfig.anrIncludeBackground =
+                            values.getBoolean(RESULT_ANR_INCLUDE_BACKGROUND)
+                    }
+                    if (values.containsKey(RESULT_ANR_CONFIRM_IN_PROCESS)) {
+                        PylonConfig.anrConfirmInProcess =
+                            values.getBoolean(RESULT_ANR_CONFIRM_IN_PROCESS)
+                    }
+                    if (values.containsKey(RESULT_ANR_EXIT_INFO)) {
+                        PylonConfig.anrExitInfoEnabled =
+                            values.getBoolean(RESULT_ANR_EXIT_INFO)
+                    }
                 }
                 Bundle().apply {
                     putLong(
@@ -82,6 +122,33 @@ internal class PylonLogInitializer : ContentProvider() {
                         RESULT_JANK_THRESHOLD_MILLIS,
                         PylonConfig.jankThresholdMillis
                     )
+                    putString(RESULT_ANR_MODE, PylonConfig.anrMode.wire)
+                    putLong(RESULT_ANR_RETENTION_DAYS, PylonConfig.anrRetentionDays)
+                    putLong(
+                        RESULT_ANR_STALL_THRESHOLD_MILLIS,
+                        PylonConfig.anrStallThresholdMillis
+                    )
+                    putLong(
+                        RESULT_ANR_SUSPECT_THRESHOLD_MILLIS,
+                        PylonConfig.anrSuspectThresholdMillis
+                    )
+                    putBoolean(
+                        RESULT_ANR_MESSAGE_LOGGING,
+                        PylonConfig.anrMessageLoggingEnabled
+                    )
+                    putBoolean(
+                        RESULT_ANR_ALLOW_IN_RELEASE,
+                        PylonConfig.anrAllowInRelease
+                    )
+                    putBoolean(
+                        RESULT_ANR_INCLUDE_BACKGROUND,
+                        PylonConfig.anrIncludeBackground
+                    )
+                    putBoolean(
+                        RESULT_ANR_CONFIRM_IN_PROCESS,
+                        PylonConfig.anrConfirmInProcess
+                    )
+                    putBoolean(RESULT_ANR_EXIT_INFO, PylonConfig.anrExitInfoEnabled)
                 }
             }
 
@@ -118,6 +185,15 @@ internal class PylonLogInitializer : ContentProvider() {
         const val RESULT_LOGCAT_ENABLED: String = "enabled"
         const val RESULT_LOG_TRACE_DURATION_SECONDS: String = "logTraceDurationSeconds"
         const val RESULT_JANK_THRESHOLD_MILLIS: String = "jankThresholdMillis"
+        const val RESULT_ANR_MODE: String = "anrMode"
+        const val RESULT_ANR_RETENTION_DAYS: String = "anrRetentionDays"
+        const val RESULT_ANR_STALL_THRESHOLD_MILLIS: String = "anrStallThresholdMillis"
+        const val RESULT_ANR_SUSPECT_THRESHOLD_MILLIS: String = "anrSuspectThresholdMillis"
+        const val RESULT_ANR_MESSAGE_LOGGING: String = "anrMessageLogging"
+        const val RESULT_ANR_ALLOW_IN_RELEASE: String = "anrAllowInRelease"
+        const val RESULT_ANR_INCLUDE_BACKGROUND: String = "anrIncludeBackground"
+        const val RESULT_ANR_CONFIRM_IN_PROCESS: String = "anrConfirmInProcess"
+        const val RESULT_ANR_EXIT_INFO: String = "anrExitInfoEnabled"
     }
 
     private fun isDebuggable(context: Context): Boolean =

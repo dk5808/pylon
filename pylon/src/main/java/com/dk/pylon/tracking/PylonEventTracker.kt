@@ -24,6 +24,7 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentManager
 import com.dk.pylon.log.PylonLog
+import com.dk.pylon.tracking.anr.PylonAnrMonitor
 
 /**
  * Runtime auto-tracking entry point.
@@ -66,6 +67,9 @@ internal object PylonEventTracker {
      * Writes one component lifecycle event to `event.log`.
      */
     fun trackComponent(kind: String, lifecycle: String, name: String, detail: String? = null) {
+        // Any component callback proves the main thread is alive; sharing the
+        // ANR heartbeat here keeps the watchdog free of extra main-thread work.
+        PylonAnrMonitor.beat()
         val message = buildString {
             append(kind).append('.').append(lifecycle).append(": ").append(name)
             if (!detail.isNullOrBlank()) {
@@ -101,6 +105,7 @@ internal object PylonEventTracker {
         override fun onActivityResumed(activity: Activity) {
             installWindowCallback(activity)
             trackComponent("Activity", "onResume", activity.javaClass.name)
+            PylonAnrMonitor.onActivityResumed(activity.javaClass.name)
             // FrameMetrics are attached per window, so split-screen and
             // multi-window sessions are covered independently.
             runCatching { PylonJankMonitor.start(activity) }
@@ -109,6 +114,7 @@ internal object PylonEventTracker {
         override fun onActivityPaused(activity: Activity) {
             runCatching { PylonJankMonitor.stop(activity) }
             trackComponent("Activity", "onPause", activity.javaClass.name)
+            PylonAnrMonitor.onActivityPaused(activity.javaClass.name)
         }
 
         override fun onActivityStopped(activity: Activity) {
@@ -199,6 +205,9 @@ internal object PylonEventTracker {
         private var inputStallReported = false
 
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            // Input is dispatched outside the message queue, so the printer
+            // alone would not see it.
+            PylonAnrMonitor.beat()
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX

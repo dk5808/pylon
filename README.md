@@ -6,7 +6,7 @@ Pylon 会自动采集四大组件生命周期、Fragment 生命周期、View 点
 
 > **项目状态：开发中（WIP）**
 >
-> Pylon 目前仍处于开发阶段。核心的运行时采集、日志缓冲、Java 异常归档和主线程卡顿检测已经可以运行，但 API、日志格式、归档命名和 Gradle 插件配置仍可能调整。`ne` / `anr` / `ml` 采集、公开配置 API、AAR 与插件发布等尚未完成，暂不建议直接用于生产环境。
+> Pylon 目前仍处于开发阶段。核心的运行时采集、日志缓冲、Java 异常归档、主线程卡顿检测、ANR 实时检测、进程内确认、下次启动对账与原生全线程栈已经可以运行，但 API、日志格式、归档命名和 Gradle 插件配置仍可能调整。`ne` / `ml` 采集、`confirmed_c`、SIGQUIT 接管、公开配置 API、AAR 与插件发布等尚未完成，暂不建议直接用于生产环境。
 
 ## 开发状态
 
@@ -17,7 +17,11 @@ Pylon 会自动采集四大组件生命周期、Fragment 生命周期、View 点
 | 日志缓冲、1 秒落盘、过期清理、归档 | 已实现 |
 | Java/Kotlin 未捕获异常（`je`） | 已实现 |
 | 主线程真实卡顿（`jank`） | 已实现 |
-| Native 崩溃（`ne`）、ANR（`anr`）、内存泄漏（`ml`） | 仅预留命名，尚未采集 |
+| ANR 实时检测（`anr`：watchdog + 归因 + 原生全线程栈） | 已实现 |
+| ANR 系统级确认（`confirmed_a` / `confirmed_b`） | 已实现 |
+| ANR 系统级确认（`confirmed_c`，ART trace 写入拦截） | 未实现（P4） |
+| `maximum` 的 SIGQUIT 接管、`:guard` 子进程 | 未实现（P5） |
+| Native 崩溃（`ne`）、内存泄漏（`ml`） | 仅预留命名，尚未采集 |
 | 公开配置 API | 未实现，目前通过 ContentProvider `config` 配置 |
 | Maven Central / Gradle Plugin Portal 发布 | 未完成 |
 | 网络、数据库、方法耗时等 APM 能力 | 未开始 |
@@ -35,6 +39,7 @@ Pylon 会自动采集四大组件生命周期、Fragment 生命周期、View 点
 - 日志轨迹时长可配置（秒，默认 5 分钟），每次落盘同步清理过期日志
 - Java 未捕获异常自动采集，并把当前日志归档到独立的 `je_*` 文件夹
 - 主线程真实卡顿自动采集（FrameMetrics + 触摸延迟），日志归档到独立的 `jank_*` 文件夹
+- ANR 实时检测默认最高采集能力，卡死时用 `SIGRTMIN+4` 抓原生全线程栈，开发期尽量还原现场；release 自动降级
 - 日志可归档到 `pylon_log/<标记>_<时间>/`
 - 宿主无业务代码侵入，library 实现类均为 `internal`
 - 插件 ID 与库包名一致：`com.dk.pylon`
@@ -105,6 +110,7 @@ Activity 创建
 - compileSdk `37`
 - targetSdk `37`
 - minSdk `24`
+- NDK `27.3.13750724`（只有 `libpylon-anr.so` 需要；没有 NDK 时 Java 层检测仍可编译，但不会打包原生栈采集）
 - Java `11`
 
 ## 快速开始
@@ -181,15 +187,20 @@ filesDir/
     │   └── event.log
     ├── pending/                 # 缓冲区超限时的临时文件
     │   └── event.log
+    ├── anr_trace/               # 原生全线程栈，独立于归档目录
+    │   └── anr_<wallMs>_<uptimeMs>.txt
     ├── manual_20261203_165012/
     │   ├── event.log
     │   └── je.log
     ├── je_20261208_204853/
     │   ├── event.log
     │   └── je.log
-    └── jank_20261210_101233/
+    ├── jank_20261210_101233/
+    │   ├── event.log
+    │   └── jank.log
+    └── anr_20261211_093001/
         ├── event.log
-        └── jank.log
+        └── anr.log
 ```
 
 - 根目录：`filesDir/pylon_log`
@@ -198,6 +209,8 @@ filesDir/
 - 手动归档：`pylon_log/<标记>_<yyyyMMdd_HHmmss>/`
 - 异常归档：`pylon_log/<code>_<yyyyMMdd_HHmmss>/`，`code` 见下方「异常编码」
 - 卡顿归档：`pylon_log/jank_<yyyyMMdd_HHmmss>/`
+- 原生栈：`pylon_log/anr_trace/anr_<wallMs>_<uptimeMs>.txt`，由 `anr.log` 的 `trace` 字段以相对路径引用；不随 `anr_*` 归档移动，按 `anrRetentionDays` 和 64MB 总上限单独清理
+- 系统栈：`pylon_log/anr_trace/system_<wallMs>_<uptimeMs>.txt`（进程内 `ProcessErrorStateInfo`）或 `system_exit_<时间戳>.txt`（下次启动从 `ApplicationExitInfo` 取回），由 `systemTrace` 字段引用
 
 ### 异常编码
 
@@ -207,15 +220,16 @@ filesDir/
 | --- | --- | --- | --- |
 | `je` | Java/Kotlin 未捕获异常 | `je.log` | 已实现 |
 | `ne` | Native 崩溃（SIGSEGV、SIGABRT 等） | `ne.log` | 预留 |
-| `anr` | Application Not Responding | `anr.log` | 预留 |
+| `anr` | Application Not Responding | `anr.log` | 已实现（P0） |
 | `ml` | 内存泄漏 | `ml.log` | 预留 |
 | `jank` | 主线程真实卡顿 | `jank.log` | 已实现 |
 
-`ne` / `anr` / `ml` 目前只确定了名称和归档规则，尚未接入采集实现；它们不会凭空产生日志。后续实现时直接复用 `PylonAnomaly`，避免代码里散落字符串。
+`ne` / `ml` 目前只确定了名称和归档规则，尚未接入采集实现；它们不会凭空产生日志。后续实现时直接复用 `PylonAnomaly`，避免代码里散落字符串。
 
 实现方式建议：
 
-- `ne` / `anr`：崩溃或 ANR 发生时进程可能已经无法安全写文件，计划在**下次启动**通过 `ActivityManager.getHistoricalProcessExitReasons()`（API 30+）读取 `REASON_CRASH_NATIVE` / `REASON_ANR` 及 trace，再写入 `ne.log` / `anr.log`；
+- `ne`：崩溃时进程可能已经无法安全写文件，计划在**下次启动**通过 `ActivityManager.getHistoricalProcessExitReasons()`（API 30+）读取 `REASON_CRASH_NATIVE` 及 trace，再写入 `ne.log`；
+- `anr`：已实现进程内实时检测（见下方「ANR 采集」），原生栈采集与系统级确认分阶段补充；
 - `ml`：在 Activity / Fragment `onDestroy` 后对实例做弱引用和 GC 观察，或接入 LeakCanary 的检测结果，确认泄漏后再写 `ml.log`。
 
 ### 写入模型
@@ -229,12 +243,126 @@ filesDir/
 
 因此进程被杀时最多丢失约 1 秒的日志；需要立即看到日志时，可以触发一次归档，归档会先强制落盘。
 
+### ANR 采集
+
+ANR 不能假设进程被杀：用户点「等待」后进程继续运行，所以必须在**进程内实时检测**。检测到卡死后，原生层立刻抓一份全线程栈——不 ptrace、不 fork、不暂停进程。
+
+检测模型（`PylonAnrMonitor`）：
+
+1. 看门狗线程每 1 秒向主线程 `post` 一个空 `Runnable`，由主线程执行时写入心跳时间戳；
+2. 主线程空闲时会立即执行该 `Runnable`，被长消息占用或阻塞时则不会执行，因此**息屏待机不会被误判为卡死**；
+3. `SystemClock.uptimeMillis()` 作为时钟，设备休眠期间不前进，不会产生假事件；
+4. `Looper.setMessageLogging` 记录主线程即将分发的消息（环形缓冲 32 条），事件里可以直接看到「卡在哪个消息之后」；
+5. 触摸分发、组件生命周期回调也会刷新心跳，覆盖不走消息队列的输入事件。
+
+置信度不是布尔值，第三方 App 无法证明系统真的判定了 ANR，只能给出证据强度。当前产出四档：
+
+| confidence | 来源 | 含义 |
+| --- | --- | --- |
+| `long_stall` | 看门狗 | 主线程超过 `anrStallThresholdMillis` 没有任何心跳 |
+| `suspected` | 看门狗 | 前台卡顿继续达到 `anrSuspectThresholdMillis`，同一事件升级 |
+| `confirmed_a` | 进程内 | `getProcessesInErrorState()` 报 `NOT_RESPONDING`，或隐藏的 `notResponding` 标志为真，或 `Signal Catcher` 线程已因系统抓栈产生 CPU 时间 |
+| `confirmed_b` | 下次启动 | `getHistoricalProcessExitReasons()` 报 `REASON_ANR`，进程在上次运行中确实被系统因 ANR 杀死 |
+
+`confirmed_a` 每 500ms 最多探测一次，只在达到 `suspected` 阈值后开始。三条证据按可靠性排序：`getProcessesInErrorState()`（API 24+，还能拿到系统自己的 ANR 文案和栈）→ `RunningAppProcessInfo.notResponding` 隐藏字段（被 hidden API 限制时自动停用）→ `/proc/self/task/<tid>/stat` 里 `Signal Catcher` 的 CPU 时间（系统抓栈前会唤醒它）。确认成功后同一 episode 直接以 `confirmed_a` 落一条记录，不再降级。
+
+`confirmed_b` 只在主进程、API 30+ 的启动阶段跑一次：按 `anrRetentionDays` 过滤、用 SharedPreferences 记录已处理的最大时间戳，避免每次启动重复写。`ApplicationExitInfo` 里能拿到的 `reason` / `status` / `description` / PSS / RSS / importance 全部写入记录，设备保留了平台 trace 时保存为 `system_exit_<时间戳>.txt`。
+
+`confirmed_b` 记录会顺带把上次运行期间抓到的原生栈挂回 `trace`：`PylonAnrTraceStore.findNativeNear()` 在 `anr_trace/` 里找时间戳最接近这次死亡的 `anr_*` 文件（容忍 90 秒），所以「进程被杀后再启动」仍能同时看到系统 trace 和卡死当时的全线程栈。
+
+`confirmed_c`（ART trace 写入拦截）仍在 schema 中预留，P4 接入。
+
+采样策略：
+
+- **前台 / 前台 Service / 后台各一套阈值**：后台默认也采（`tier: background`），只是放大到 4 倍；不需要时关掉 `anrIncludeBackground`；
+- 同一进程 15 秒内只写一条首次事件，但同一卡顿升级到 `suspected` / `confirmed_a` 时会追加一条；
+- 调试器连接时整体跳过，避免断点被当成 ANR；
+- 每条事件触发一次归档（最多每分钟一次），`confirmed_a` 不受冷却限制，保证确认证据一定落盘并归档；
+- `applicationExitInfo` 对账在启动时最多处理 8 条、4MB trace，且不阻塞主线程。
+
+#### 原生全线程栈
+
+命中卡死后，`pylon-anr-dumper` 线程抓一份 debuggerd 风格的全线程栈：
+
+1. 初始化时用 `sigaction` 注册 `SIGRTMIN+4`。bionic 的 `SIGRTMIN` 是函数调用而不是常量，所以信号号在运行时确定；ART 只占用 `SIGQUIT`，bionic 线程调试用 `SIGRTMIN`，`+4` 留出间隔；
+2. dumper 对每个 `tid` 调 `tgkill`，handler 只把 `ucontext` 复制进预分配的槽位，然后 futex 等待。解栈由普通线程完成——`malloc` 不是 async-signal-safe，不能放进 handler；
+3. 解栈用内置的精简版 libunwindstack，主线程（`tid == pid`）同样支持；dumper 自己的栈最后用 `RegsGetLocal` 补上；
+4. 每个线程的 `state` / `cpu` / `nice` / `prio` / `wchan` 都在发信号**之前**读 `/proc`；线程被 park 后再读会一律显示 `S`，看不出当时是在自旋还是在睡眠；
+5. 单次预算 1500ms，实测 25 线程约 26ms；失败也会留下文件，并把原因镜像到 `anr.log`；
+6. 普通记录与归档共用 60 秒冷却；`confirmed_a` 追加一份，确保系统确认时的线程现场也落盘。
+
+输出示例（`pylon_log/anr_trace/`）：
+
+```text
+----- pylon anr -----
+time: 2026-12-12 07:46:46.710
+trigger: confidence=long_stall type=unknown tier=foreground stallMs=3192 uptimeMs=146319
+pid: 3931  ppid: 440  uid: 10235
+cmdline: com.dk.demo
+abi: x86_64  sdk: 37  release: 17  type: user  debuggable: 1
+kernel: Linux 6.12.81-android16-6-g4f69fc7b210c-ab16167562 x86_64
+status: Threads: 25 VmSize: 16902672 kB VmRSS: 199808 kB VmPeak: 18496476 kB
+threads: 25
+
+----- thread 3931 (main) state=S cpu=1.030s nice=-10 prio=10 wchan=futex_wait -----
+  #00 pc 0000000000059978  /apex/com.android.runtime/lib64/bionic/libc.so (syscall+24)
+  #01 pc 0000000000482557  /apex/com.android.art/lib64/libart.so (art::ConditionVariable::TimedWait(...)+151)
+  ...
+----- thread 3932 (Signal Catcher) state=S cpu=0.000s nice=-20 prio=0 wchan=do_sigtimedwait -----
+  ...
+----- end: captured=24 failed=0 elapsed=26ms -----
+```
+
+`SIGRTMIN+4` 已被宿主或其它 SDK 占用时，Pylon 关闭原生栈能力，在 `anr.log` 写一行 `native trace unavailable | SIGRTMIN+4 is already handled by another component`，Java 层检测不受影响。JIT 生成的代码可能让解栈提前结束，解释器帧和 ABI 帧正常展开。
+
+`anr.log` 每行是一条 JSON，字段稳定：
+
+```json
+{"v":1,"confidence":"confirmed_a","type":"input","tier":"foreground","stallMs":5576,"wallMs":1765400000000,"uptimeMs":91234,"screenOn":true,"focused":"com.dk.demo.MainActivity","process":"com.dk.demo","trace":"anr_trace/anr_1765400000000_91234.txt","systemTrace":null,"confirm":"processes_in_error_state","confirmDetail":"ANR Input dispatching timed out (MainActivity is not responding. Waited 5000ms for MotionEvent).","importance":100,"pending":null,"queueSize":0,"queue":[],"exitReason":null,"exitStatus":null,"exitDescription":null,"pss":0,"rss":0,"threads":24,"heapUsed":18874368,"heapMax":268435456,"sdkInt":34,"messages":[">>>>> Dispatching to Handler ...", "..."]}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `trace` | 原生全线程栈；`null` 表示这一条没有（冷却中、JNI 库没打包、信号被占用、dump 队列正忙） |
+| `systemTrace` | 系统自己抓的栈；`confirmed_a` 来自 `ProcessErrorStateInfo`，`confirmed_b` 来自 `ApplicationExitInfo` |
+| `pending` | 主线程正在执行、尚未 `<<<<<` 的消息（Handler / `what` / 已持续毫秒）；输入事件不走消息队列，这里会是 `null` |
+| `queue` / `queueSize` | 阻塞消息之后的主线程队列快照，最多 12 条；hidden API 被限制时为空 |
+| `confirm` / `confirmDetail` | 进程内确认来源与系统 ANR 文案 |
+| `exitReason` / `exitStatus` / `exitDescription` | 下次启动对账时来自 `ApplicationExitInfo` |
+| `pss` / `rss` | `ApplicationExitInfo` 记录的内存快照，单位 KB |
+| `messages` | 打印机环形缓冲，回答「卡在哪个消息之后」 |
+
+注意：Android 的输入事件从 `MessageQueue.next()` 的文件描述符回调直接分发，不会产生 `>>>>>` 行，所以「点按钮卡住」这类输入 ANR 的 `pending` 为空，`type` 需要靠 `confirmDetail` 反推（`Input dispatching timed out` → `input`）。Handler 消息型卡死（广播、Service、`ActivityThread$H`）仍然能拿到完整的 `pending`。
+
+后续阶段：`confirmed_c`（ART trace 写入拦截）、`maximum` 的 SIGQUIT 接管、`:guard` 子进程；以及 binder / 锁阻塞归因。
+
 ### 运行时配置
 
 | 参数 | 单位 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `logTraceDurationSeconds` | 秒 | 300 | 实时日志最长保留时间 |
 | `jankThresholdMillis` | 毫秒 | 200 | UI 线程帧耗时或触摸分发延迟超过该值视为卡顿 |
+| `anrMode` | 枚举 | `maximum` | ANR 采集能力：`standard` / `enhanced` / `maximum` |
+| `anrAllowInRelease` | 布尔 | `false` | 是否允许 `maximum` 在非 debuggable 构建里生效 |
+| `anrRetentionDays` | 天 | 7 | `anr_<时间>/` 归档与 `anr_trace/` 原生栈的保留天数，最小 1 天；原生栈另有 64MB 总上限 |
+| `anrStallThresholdMillis` | 毫秒 | 3000 | 前台主线程多少毫秒无心跳记为 `long_stall` |
+| `anrSuspectThresholdMillis` | 毫秒 | 5000 | 升级为 `suspected` 的阈值，读取时不小于上面的值 |
+| `anrMessageLogging` | 布尔 | `true` | 是否记录主线程即将分发的消息；关闭后 `anr.log` 不再带 `messages`，也没有 `pending` |
+| `anrIncludeBackground` | 布尔 | `true` | 后台是否也检测卡死（阈值放大 4 倍，`tier: background`） |
+| `anrConfirmInProcess` | 布尔 | `true` | 是否做进程内 `confirmed_a` 探测（binder 调用，最多每 500ms 一次） |
+| `anrExitInfoEnabled` | 布尔 | `true` | 是否在下次启动用 `ApplicationExitInfo` 对账 `confirmed_b`（API 30+） |
+
+`anrMode` 的三档含义：
+
+| 档位 | 开启的能力 |
+| --- | --- |
+| `standard` | 看门狗、原生栈自 dump、归因（`long_stall` / `suspected`） |
+| `enhanced` | 增加进程内确认（`confirmed_a`）与下次启动对账（`confirmed_b`） |
+| `maximum` | 默认档；当前等同 `enhanced`，后续在这里接入 SIGQUIT 接管、ART trace hook（`confirmed_c`）与 `:guard` 子进程 |
+
+Pylon 的定位是**开发期工具**（类似 LeakCanary），不是线上埋点，所以默认就是 `maximum`，目标是把能拿到的信息都拿到。
+
+`maximum` 规划了进程级信号接管与额外进程，因此后续接入时仍会保留构建保护：**非 debuggable 构建自动降级为 `enhanced`**，并在 `anr.log` 里写一行降级原因。确实需要在 release 包里跑，显式打开 `anrAllowInRelease` 即可。
 
 目前通过 ContentProvider 的 `config` 方法配置，参数放在 `extras` 中：
 
@@ -242,6 +370,8 @@ filesDir/
 val extras = Bundle().apply {
     putLong("logTraceDurationSeconds", 600)
     putLong("jankThresholdMillis", 300)
+    putString("anrMode", "enhanced")
+    putLong("anrRetentionDays", 7)
 }
 val result = context.contentResolver.call(
     Uri.parse("content://${context.packageName}.pylon.log"),
@@ -279,10 +409,10 @@ pylon_log/
 适用范围：
 
 - 只覆盖 Java/Kotlin 线程的未捕获异常；
-- 不覆盖 ANR、native crash 和 `System.exit`；这三类分别预留给 `anr`、`ne`，主动退出不属于异常；
+- 不覆盖 ANR、native crash 和 `System.exit`；ANR 由 `PylonAnrMonitor` 独立检测（见「ANR 采集」），native crash 预留给 `ne`，主动退出不属于异常；
 - 崩溃时进程即将结束，归档是同步文件 I/O；日志量很大时会稍微延长崩溃收尾时间。
 
-Demo 中的 **Trigger uncaught exception** 按钮会在工作线程抛出异常，用于验证该流程；点击后 demo 进程会退出。
+Demo 中的 **Trigger uncaught exception** 按钮会在工作线程抛出异常，用于验证该流程；点击后 demo 进程会退出。**Trigger ANR (6s block)** 会占用主线程 6 秒，用于验证 `anr.log` 的 `long_stall` / `suspected` 两档记录，在可见窗口下也可能触发系统真实 ANR。
 
 ### 主线程卡顿
 
@@ -532,8 +662,15 @@ pylon/
 │       └── PylonInstrumentationPlugin.kt
 ├── pylon/                       # Android Library
 │   ├── consumer-rules.pro
+│   ├── src/main/cpp/            # 原生全线程栈采集
+│   │   ├── CMakeLists.txt
+│   │   ├── anr/
+│   │   │   └── pylon_anr.cpp
+│   │   └── third_party/
+│   │       └── libunwindstack/  # 精简版，Apache-2.0
 │   └── src/main/java/com/dk/pylon/
 │       ├── PylonAnomaly.kt
+│       ├── PylonAnrMode.kt
 │       ├── PylonConfig.kt
 │       ├── log/
 │       │   ├── PylonLog.kt
@@ -542,7 +679,17 @@ pylon/
 │       └── tracking/
 │           ├── PylonEventTracker.kt
 │           ├── PylonInjected.kt
-│           └── PylonJankMonitor.kt
+│           ├── PylonJankMonitor.kt
+│           └── anr/
+│               ├── PylonAnrAttribution.kt
+│               ├── PylonAnrEpisode.kt
+│               ├── PylonAnrExitInfo.kt
+│               ├── PylonAnrMonitor.kt
+│               ├── PylonAnrNative.kt
+│               ├── PylonAnrQueueSnapshot.kt
+│               ├── PylonAnrRecord.kt
+│               ├── PylonAnrSystemState.kt
+│               └── PylonAnrTraceStore.kt
 ├── settings.gradle.kts
 └── README.md
 ```
@@ -553,7 +700,13 @@ pylon/
 - Dialog / PopupWindow 等独立 Window 的触摸不一定经过 Activity 的 `Window.Callback`。
 - Compose 点击依赖反射读取 semantics，属于最佳努力方案。
 - 日志采用 1 秒批量落盘，进程被系统杀死时最多丢失约 1 秒数据。
-- 异常采集目前只实现 Java/Kotlin 未捕获异常（`je`）；native 崩溃（`ne`）、ANR（`anr`）、内存泄漏（`ml`）已预留名称和归档规则，尚未采集。
+- 异常采集目前只实现 Java/Kotlin 未捕获异常（`je`）和 ANR（`anr`：实时检测 + 原生全线程栈 + `confirmed_a` / `confirmed_b`）；`confirmed_c`、SIGQUIT 接管、ART trace hook 尚未接入，native 崩溃（`ne`）、内存泄漏（`ml`）已预留名称和归档规则。
+- 输入事件从 Looper 的文件描述符回调分发，不产生 `>>>>>` 打印，所以输入型 ANR 的 `pending` 为空；`type` 靠系统的 `Input dispatching timed out` 文案反推。
+- `confirmed_b` 依赖 `getHistoricalProcessExitReasons()`（API 30+）；低版本、系统关闭 exit info 历史、或 ANR 时进程没有被杀时都拿不到，只保留进程内证据。
+- `getProcessesInErrorState()` 和 `ApplicationExitInfo.traceInputStream` 在部分构建/设备上返回空栈或直接拒绝，Pylon 不会因此降级已有记录。
+- 原生栈由 `libpylon-anr.so` 提供：源码构建需要 NDK（`27.3.13750724`），使用已发布的 AAR 时不需要。JNI 库未打包（例如裁剪了 ABI）时自动降级为纯 Java 证据。
+- 原生栈需要 `SIGRTMIN+4`。与占用该信号的其它 SDK 同时运行时，先安装的一方生效；Pylon 会关闭原生栈并记录原因，不会覆盖别人的 handler。
+- JIT 生成的代码可能让单帧解栈提前结束（调用链偏短）；解释器帧、`arm64-v8a` / `armeabi-v7a` / `x86` / `x86_64` 的 ABI 帧可正常展开。
 - 卡顿采集只覆盖主线程，基于 `FrameMetrics` 的 UI 线程阶段耗时和触摸分发延迟；后台线程耗时、纯 GPU 掉帧不计入 jank。
 - 清理过期日志时会重写实时文件；单个日志文件很大时，这次重写会产生一次与保留数据量相当的拷贝。
 - 内存缓冲区按字符数计算，阈值为 `64K`；单条超大日志会立即触发溢写。
@@ -586,9 +739,21 @@ pylon/
 
 不会。Pylon 会保存并调用安装之前的 `Thread.UncaughtExceptionHandler`，相当于在原有链路上加了一层日志归档。如果 Pylon 之后又有 SDK 安装 handler，它也会包住 Pylon。
 
+**ANR 原生栈会和 xCrash / Matrix 冲突吗？**
+
+Pylon 用 `SIGRTMIN+4`，不碰 ART 的 `SIGQUIT`，所以不会和系统 ANR 流程、以及接管 `SIGQUIT` 的采集库冲突。真正冲突的是同样抢 `SIGRTMIN+4` 的库：后安装的一方会发现信号已被占用，关闭自己的原生栈并在 `anr.log` 里记录原因。
+
+**为什么 main 线程的原生栈只有几帧？**
+
+如果阻塞点落在 JIT 生成的代码里，libunwindstack 可能拿不到下一帧的 CFA 信息，解栈会提前结束；解释器帧和 ABI 帧不受影响。此时结合 `anr.log` 的 `messages`（卡在哪个消息之后）和 Java 栈一起看。
+
+**没有安装 NDK 能构建吗？**
+
+引用已发布 AAR 时不需要 NDK。从本仓库源码构建 `:pylon` 时需要 NDK（版本见「环境要求」），因为要编译 `libpylon-anr.so`。
+
 **崩溃日志在哪里？**
 
-在 `filesDir/pylon_log/je_<yyyyMMdd_HHmmss>/`，包含崩溃前的 `event.log` 和记录线程、堆栈的 `je.log`。`je` 是 Java/Kotlin 异常的固定 code；native、ANR、内存泄漏分别预留为 `ne`、`anr`、`ml`。
+在 `filesDir/pylon_log/je_<yyyyMMdd_HHmmss>/`，包含崩溃前的 `event.log` 和记录线程、堆栈的 `je.log`。`je` 是 Java/Kotlin 异常的固定 code；native 崩溃和内存泄漏分别预留为 `ne`、`ml`，ANR 使用 `anr`。
 
 **为什么屏幕静止时没有卡顿日志？**
 
@@ -617,7 +782,11 @@ pylon/
 - 可配置事件输出（文件 / 回调 / 上报）
 - 更完整的 Compose 与 Dialog 场景覆盖
 - 采样、开关、事件过滤等运行时配置
+- ANR 系统级确认：已完成进程内 `confirmed_a` 与 `ApplicationExitInfo` 对账 `confirmed_b`；待做 `confirmed_c`（ART trace hook）与 `SIGQUIT` 接管
+- ANR 归因：已完成 pending Handler 消息与主线程队列快照；待做 binder / 锁归因，以及 `:guard` 子进程
 
 ## License
 
 暂未确定。开源发布前建议补充 `LICENSE` 文件（MIT 或 Apache-2.0）。
+
+`pylon/src/main/cpp/third_party/libunwindstack` 内置了 AOSP `libunwindstack` 的精简副本，遵循 Apache-2.0，来源、裁剪范围和本地改动见该目录下的 `LICENSE` 与 `README.pylon.md`。

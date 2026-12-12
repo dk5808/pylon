@@ -198,4 +198,44 @@ class PylonLogTest {
         assertNull(PylonLog.flush("empty"))
         assertFalse(File(live, "Legacy.log").exists())
     }
+
+    @Test
+    fun anrArchivesOlderThanTheRetentionWindowAreDeleted() {
+        PylonConfig.anrRetentionDays = 7
+        val expired = temporaryFolder.root.resolve("anr_20200101_000000").apply {
+            mkdirs()
+            resolve("anr.log").writeText("expired\n")
+        }
+        val recent = temporaryFolder.root.resolve("anr_${folderStamp()}").apply {
+            mkdirs()
+            resolve("anr.log").writeText("recent\n")
+        }
+
+        // init() is the maintenance entry point, so a restart cleans up.
+        PylonLog.init(temporaryFolder.root)
+
+        assertFalse(expired.exists())
+        assertTrue(recent.exists())
+    }
+
+    @Test
+    fun retentionDaysBelowOneDayAreClamped() {
+        PylonConfig.anrRetentionDays = 0
+        assertEquals(1L, PylonConfig.anrRetentionDays)
+    }
+
+    @Test
+    fun archivesOfTypesWithoutRetentionAreKept() {
+        val old = temporaryFolder.root.resolve("jank_20200101_000000").apply {
+            mkdirs()
+            resolve("jank.log").writeText("old\n")
+        }
+
+        PylonLog.init(temporaryFolder.root)
+
+        assertTrue(old.exists())
+    }
+
+    private fun folderStamp(): String =
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 }
