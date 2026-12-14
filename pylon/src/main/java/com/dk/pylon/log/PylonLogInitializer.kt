@@ -13,6 +13,7 @@ import com.dk.pylon.PylonConfig
 import com.dk.pylon.log.PylonLog
 import com.dk.pylon.tracking.PylonEventTracker
 import com.dk.pylon.tracking.anr.PylonAnrMonitor
+import com.dk.pylon.tracking.memory.PylonMemoryLeakMonitor
 
 /**
  * Initializes [PylonLog] and the runtime event tracker as early as possible.
@@ -37,6 +38,7 @@ internal class PylonLogInitializer : ContentProvider() {
         PylonLog.setLogcatEnabled(isDebuggable(appContext))
         PylonUncaughtExceptionHandler.install()
         PylonAnrMonitor.install(appContext)
+        PylonMemoryLeakMonitor.install(appContext)
         (appContext as? Application)?.let(PylonEventTracker::install)
         return true
     }
@@ -120,6 +122,18 @@ internal class PylonLogInitializer : ContentProvider() {
                         PylonConfig.anrExitInfoEnabled =
                             values.getBoolean(RESULT_ANR_EXIT_INFO)
                     }
+                    if (values.containsKey(RESULT_MEMORY_LEAK_ENABLED)) {
+                        PylonConfig.memoryLeakEnabled =
+                            values.getBoolean(RESULT_MEMORY_LEAK_ENABLED)
+                    }
+                    if (values.containsKey(RESULT_MEMORY_LEAK_WATCH_DELAY_MILLIS)) {
+                        PylonConfig.memoryLeakWatchDelayMillis =
+                            values.getLong(RESULT_MEMORY_LEAK_WATCH_DELAY_MILLIS)
+                    }
+                    if (values.containsKey(RESULT_MEMORY_LEAK_COOLDOWN_MILLIS)) {
+                        PylonConfig.memoryLeakCooldownMillis =
+                            values.getLong(RESULT_MEMORY_LEAK_COOLDOWN_MILLIS)
+                    }
                 }
                 Bundle().apply {
                     putLong(
@@ -165,6 +179,15 @@ internal class PylonLogInitializer : ContentProvider() {
                         PylonConfig.anrConfirmInProcess
                     )
                     putBoolean(RESULT_ANR_EXIT_INFO, PylonConfig.anrExitInfoEnabled)
+                    putBoolean(RESULT_MEMORY_LEAK_ENABLED, PylonConfig.memoryLeakEnabled)
+                    putLong(
+                        RESULT_MEMORY_LEAK_WATCH_DELAY_MILLIS,
+                        PylonConfig.memoryLeakWatchDelayMillis
+                    )
+                    putLong(
+                        RESULT_MEMORY_LEAK_COOLDOWN_MILLIS,
+                        PylonConfig.memoryLeakCooldownMillis
+                    )
                 }
             }
 
@@ -213,6 +236,11 @@ internal class PylonLogInitializer : ContentProvider() {
         const val RESULT_ANR_INCLUDE_BACKGROUND: String = "anrIncludeBackground"
         const val RESULT_ANR_CONFIRM_IN_PROCESS: String = "anrConfirmInProcess"
         const val RESULT_ANR_EXIT_INFO: String = "anrExitInfoEnabled"
+        const val RESULT_MEMORY_LEAK_ENABLED: String = "memoryLeakEnabled"
+        const val RESULT_MEMORY_LEAK_WATCH_DELAY_MILLIS: String =
+            "memoryLeakWatchDelayMillis"
+        const val RESULT_MEMORY_LEAK_COOLDOWN_MILLIS: String =
+            "memoryLeakCooldownMillis"
     }
 
     private fun isDebuggable(context: Context): Boolean =

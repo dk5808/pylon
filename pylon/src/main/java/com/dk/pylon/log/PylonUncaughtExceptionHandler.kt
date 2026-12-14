@@ -40,7 +40,10 @@ internal object PylonUncaughtExceptionHandler : Thread.UncaughtExceptionHandler 
                 throwable,
                 fileName = anomaly.code
             )
-            PylonLog.flush(anomaly.code)
+            PylonLog.flush(
+                anomaly.code,
+                PylonDeviceInfo.attachment(anomaly, "uncaught_exception")
+            )
         } catch (_: Throwable) {
             // Never let crash logging hide the original exception.
         } finally {

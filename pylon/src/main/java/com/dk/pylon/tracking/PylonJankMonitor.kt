@@ -12,6 +12,7 @@ import android.view.FrameMetrics
 import android.view.Window
 import com.dk.pylon.PylonAnomaly
 import com.dk.pylon.PylonConfig
+import com.dk.pylon.log.PylonDeviceInfo
 import com.dk.pylon.log.PylonLog
 import com.dk.pylon.tracking.jank.NANOS_PER_SECOND
 import com.dk.pylon.tracking.jank.PylonFrameSample
@@ -168,7 +169,7 @@ internal object PylonJankMonitor : Window.OnFrameMetricsAvailableListener {
                 if (!entry.closed) entry.stats.recordInputStall(entry.refreshRate)
             }
         }
-        archiveIfDue()
+        archiveIfDue("input_stall")
         return true
     }
 
@@ -219,7 +220,7 @@ internal object PylonJankMonitor : Window.OnFrameMetricsAvailableListener {
 
         if (classification.isMainThreadStall) {
             logFrameStall(window, entry, sample, classification)
-            archiveIfDue()
+            archiveIfDue("frame_stall")
         }
         maybeLogPeriodicSummaryLocked(window, entry, nowNanos)
     }
@@ -364,14 +365,16 @@ internal object PylonJankMonitor : Window.OnFrameMetricsAvailableListener {
         ).toLogMessage()
     }
 
-    private fun archiveIfDue() {
+    private fun archiveIfDue(reason: String) {
         val now = SystemClock.uptimeMillis()
         synchronized(lock) {
             if (now - lastArchiveAtMillis < ARCHIVE_COOLDOWN_MILLIS) return
             lastArchiveAtMillis = now
         }
-        // Never do file I/O on the frame-callback or main thread.
-        PylonLog.flushAsync(anomaly.code)
+        // Never do file I/O or device/proc reads on the frame-callback or main thread.
+        PylonLog.flushAsync(anomaly.code) {
+            PylonDeviceInfo.attachment(anomaly, reason)
+        }
     }
 
     private fun ensureHandlerLocked(): Handler {

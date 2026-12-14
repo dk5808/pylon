@@ -19,6 +19,8 @@ internal object PylonConfig {
     const val DEFAULT_ANR_RETENTION_DAYS: Long = 7L
     const val DEFAULT_ANR_STALL_THRESHOLD_MILLIS: Long = 3_000L
     const val DEFAULT_ANR_SUSPECT_THRESHOLD_MILLIS: Long = 5_000L
+    const val DEFAULT_MEMORY_LEAK_WATCH_DELAY_MILLIS: Long = 10_000L
+    const val DEFAULT_MEMORY_LEAK_COOLDOWN_MILLIS: Long = 30_000L
 
     /**
      * How long events stay in the live log files, in seconds.
@@ -190,6 +192,30 @@ internal object PylonConfig {
     @Volatile
     var anrExitInfoEnabled: Boolean = true
 
+    /**
+     * Enables the lightweight destroyed-component watcher (`ml` records).
+     *
+     * It never forces a GC or dumps the heap: destroyed Activities, Fragments
+     * and Fragment views are held through weak references and checked on a
+     * background thread after [memoryLeakWatchDelayMillis].
+     */
+    @Volatile
+    var memoryLeakEnabled: Boolean = true
+
+    /** How long a destroyed component stays watched before being reported. */
+    @Volatile
+    var memoryLeakWatchDelayMillis: Long = DEFAULT_MEMORY_LEAK_WATCH_DELAY_MILLIS
+        set(value) {
+            field = value.coerceAtLeast(1_000L)
+        }
+
+    /** Minimum interval between two `ml_*` archives. */
+    @Volatile
+    var memoryLeakCooldownMillis: Long = DEFAULT_MEMORY_LEAK_COOLDOWN_MILLIS
+        set(value) {
+            field = value.coerceAtLeast(0L)
+        }
+
     internal fun reset() {
         logTraceDurationSeconds = DEFAULT_LOG_TRACE_DURATION_SECONDS
         jankThresholdMillis = DEFAULT_JANK_THRESHOLD_MILLIS
@@ -204,5 +230,8 @@ internal object PylonConfig {
         anrIncludeBackground = true
         anrConfirmInProcess = true
         anrExitInfoEnabled = true
+        memoryLeakEnabled = true
+        memoryLeakWatchDelayMillis = DEFAULT_MEMORY_LEAK_WATCH_DELAY_MILLIS
+        memoryLeakCooldownMillis = DEFAULT_MEMORY_LEAK_COOLDOWN_MILLIS
     }
 }

@@ -23,9 +23,11 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentManager
+import com.dk.pylon.log.PylonDeviceInfo
 import com.dk.pylon.log.PylonLog
 import com.dk.pylon.tracking.anr.PylonAnrMonitor
 import com.dk.pylon.tracking.jank.PylonJankStateTracker
+import com.dk.pylon.tracking.memory.PylonMemoryLeakMonitor
 
 /**
  * Runtime auto-tracking entry point.
@@ -71,6 +73,9 @@ internal object PylonEventTracker {
         // Any component callback proves the main thread is alive; sharing the
         // ANR heartbeat here keeps the watchdog free of extra main-thread work.
         PylonAnrMonitor.beat()
+        if (lifecycle == "click" && (kind == "View" || kind == "Compose")) {
+            PylonDeviceInfo.onClick(name)
+        }
         val message = buildString {
             append(kind).append('.').append(lifecycle).append(": ").append(name)
             if (!detail.isNullOrBlank()) {
@@ -105,6 +110,7 @@ internal object PylonEventTracker {
 
         override fun onActivityResumed(activity: Activity) {
             installWindowCallback(activity)
+            PylonDeviceInfo.onActivityResumed(activity.javaClass.name)
             trackComponent("Activity", "onResume", activity.javaClass.name)
             PylonAnrMonitor.onActivityResumed(activity.javaClass.name)
             // FrameMetrics are attached per window, so split-screen and
@@ -114,6 +120,7 @@ internal object PylonEventTracker {
 
         override fun onActivityPaused(activity: Activity) {
             runCatching { PylonJankMonitor.stop(activity) }
+            PylonDeviceInfo.onActivityPaused(activity.javaClass.name)
             trackComponent("Activity", "onPause", activity.javaClass.name)
             PylonAnrMonitor.onActivityPaused(activity.javaClass.name)
         }
@@ -129,6 +136,8 @@ internal object PylonEventTracker {
         override fun onActivityDestroyed(activity: Activity) {
             // Safe even when onPause already detached the window.
             runCatching { PylonJankMonitor.stop(activity) }
+            PylonDeviceInfo.onActivityDestroyed(activity.javaClass.name)
+            PylonMemoryLeakMonitor.onActivityDestroyed(activity)
             trackComponent("Activity", "onDestroy", activity.javaClass.name)
         }
     }
@@ -156,6 +165,7 @@ internal object PylonEventTracker {
         }
 
         override fun onFragmentResumed(fm: FragmentManager, f: Fragment) {
+            PylonDeviceInfo.onFragmentResumed(f.javaClass.name)
             f.activity?.window?.let { window ->
                 PylonJankStateTracker.onFragmentResumed(window, f.javaClass.name)
             }
@@ -163,6 +173,7 @@ internal object PylonEventTracker {
         }
 
         override fun onFragmentPaused(fm: FragmentManager, f: Fragment) {
+            PylonDeviceInfo.onFragmentPaused(f.javaClass.name)
             f.activity?.window?.let { window ->
                 PylonJankStateTracker.onFragmentPaused(window, f.javaClass.name)
             }
@@ -174,10 +185,13 @@ internal object PylonEventTracker {
         }
 
         override fun onFragmentViewDestroyed(fm: FragmentManager, f: Fragment) {
+            f.view?.let { view -> PylonMemoryLeakMonitor.onFragmentViewDestroyed(f, view) }
             trackFragment("onDestroyView", f)
         }
 
         override fun onFragmentDestroyed(fm: FragmentManager, f: Fragment) {
+            PylonDeviceInfo.onFragmentDestroyed(f.javaClass.name)
+            PylonMemoryLeakMonitor.onFragmentDestroyed(f)
             f.activity?.window?.let { window ->
                 PylonJankStateTracker.onFragmentPaused(window, f.javaClass.name)
             }

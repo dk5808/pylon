@@ -14,6 +14,7 @@ import android.util.Printer
 import com.dk.pylon.PylonAnomaly
 import com.dk.pylon.PylonAnrMode
 import com.dk.pylon.PylonConfig
+import com.dk.pylon.log.PylonDeviceInfo
 import com.dk.pylon.log.PylonLog
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
@@ -466,7 +467,12 @@ internal object PylonAnrMonitor {
             record.copy(trace = null, systemTrace = null).toJson(),
             fileName = anomaly.code
         )
-        if (archive || confirmed) PylonLog.flushAsync(anomaly.code)
+        if (archive || confirmed) {
+            PylonLog.flushAsync(
+                anomaly.code,
+                PylonDeviceInfo.attachment(anomaly, confidence.wire)
+            )
+        }
     }
 
     private fun snapshotPending(now: Long): PylonAnrPending? {
@@ -587,7 +593,10 @@ internal object PylonAnrMonitor {
 
         PylonLog.w(anomaly.tag, record.toJson(), fileName = anomaly.code)
         if (request.archive || record.confidence.isConfirmed) {
-            PylonLog.flushAsync(anomaly.code)
+            PylonLog.flushAsync(
+                anomaly.code,
+                PylonDeviceInfo.attachment(anomaly, record.confidence.wire)
+            )
         }
     }
 

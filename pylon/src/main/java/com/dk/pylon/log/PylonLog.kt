@@ -100,6 +100,7 @@ internal object PylonLog {
      * one-second flush loop.
      */
     fun init(context: Context) {
+        PylonDeviceInfo.install(context)
         init(File(context.filesDir, ROOT_DIR_NAME))
         startScheduler()
     }
@@ -222,16 +223,32 @@ internal object PylonLog {
      * I/O, which must not run on the main thread. When the scheduler has not
      * been started (unit tests), this falls back to a synchronous archive.
      */
-    internal fun flushAsync(marker: String) {
+    internal fun flushAsync(marker: String, attachments: Map<String, String> = emptyMap()) {
+        enqueueArchive { flush(marker, attachments) }
+    }
+
+    /**
+     * Same as [flushAsync] but collects the archive attachments on the flush
+     * executor, keeping device/proc reads off callbacks that run on the main or
+     * frame thread.
+     */
+    internal fun flushAsync(marker: String, attachmentsProvider: () -> Map<String, String>) {
+        enqueueArchive {
+            val attachments = runCatching(attachmentsProvider).getOrDefault(emptyMap())
+            flush(marker, attachments)
+        }
+    }
+
+    private fun enqueueArchive(operation: () -> Unit) {
         val executor = synchronized(lock) { scheduler }
         if (executor == null) {
-            flush(marker)
+            operation()
             return
         }
         try {
-            executor.execute { runCatching { flush(marker) } }
+            executor.execute { runCatching { operation() } }
         } catch (_: RejectedExecutionException) {
-            flush(marker)
+            operation()
         }
     }
 
@@ -240,33 +257,36 @@ internal object PylonLog {
      * new folder named `<marker>_<time>` inside the log root.
      *
      * @param marker caller supplied label used as the folder name prefix.
+     * @param attachments extra files written directly into the archive folder
+     * (for example the one-shot `info.log` snapshot). Entries are keyed by file
+     * name; unsafe path characters are sanitized.
      * @return the created archive folder, or `null` when nothing was left to save.
      */
-    fun flush(marker: String): File? {
+    fun flush(marker: String, attachments: Map<String, String> = emptyMap()): File? {
         synchronized(lock) {
             val root = rootDirectory ?: return null
             drainLocked(root)
 
             val live = liveDirectory(root)
-            if (!live.isDirectory) return null
-
-            val cutoff = System.currentTimeMillis() - traceDurationMillis()
             val keptByFile = linkedMapOf<File, List<String>>()
 
-            live.listFiles()
-                .orEmpty()
-                .filter { it.isFile && it.extension == "log" }
-                .forEach { file ->
-                    val kept = file.readLines().filter { timestampOf(it) >= cutoff }
-                    if (kept.isEmpty()) {
-                        file.delete()
-                    } else {
-                        file.writeText(kept.joinToString(separator = "\n", postfix = "\n"))
-                        keptByFile[file] = kept
+            if (live.isDirectory) {
+                val cutoff = System.currentTimeMillis() - traceDurationMillis()
+                live.listFiles()
+                    .orEmpty()
+                    .filter { it.isFile && it.extension == "log" }
+                    .forEach { file ->
+                        val kept = file.readLines().filter { timestampOf(it) >= cutoff }
+                        if (kept.isEmpty()) {
+                            file.delete()
+                        } else {
+                            file.writeText(kept.joinToString(separator = "\n", postfix = "\n"))
+                            keptByFile[file] = kept
+                        }
                     }
-                }
+            }
 
-            if (keptByFile.isEmpty()) return null
+            if (keptByFile.isEmpty() && attachments.isEmpty()) return null
 
             val archive = createArchiveDirectory(root, marker)
             archive.mkdirs()
@@ -275,6 +295,11 @@ internal object PylonLog {
                 if (!file.renameTo(target)) {
                     target.writeText(kept.joinToString(separator = "\n", postfix = "\n"))
                     file.delete()
+                }
+            }
+            attachments.forEach { (name, content) ->
+                runCatching {
+                    File(archive, safeName(name)).writeText(content)
                 }
             }
             pruneArchivesLocked(root)
@@ -293,6 +318,7 @@ internal object PylonLog {
         }
         executor?.shutdownNow()
         PylonConfig.reset()
+        PylonDeviceInfo.resetForTest()
     }
 
     /**

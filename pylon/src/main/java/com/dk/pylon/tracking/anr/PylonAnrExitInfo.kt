@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import com.dk.pylon.PylonAnomaly
 import com.dk.pylon.PylonConfig
+import com.dk.pylon.log.PylonDeviceInfo
 import com.dk.pylon.log.PylonLog
 import org.json.JSONObject
 import java.io.File
@@ -101,7 +102,13 @@ internal object PylonAnrExitInfo {
         if (newest > watermark) {
             // Make the reconciled lines visible without waiting for the next
             // flush tick, and remember the newest death that was handled.
-            PylonLog.flushAsync(PylonAnomaly.ANR.code)
+            PylonLog.flushAsync(
+                PylonAnomaly.ANR.code,
+                PylonDeviceInfo.attachment(
+                    PylonAnomaly.ANR,
+                    PylonAnrConfidence.CONFIRMED_B.wire
+                )
+            )
             preferences.edit().putLong(KEY_WATERMARK, newest).apply()
             runCatching { PylonAnrTraceStore.prune(root, PylonConfig.anrRetentionDays) }
         }

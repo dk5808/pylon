@@ -143,6 +143,43 @@ class PylonLogTest {
     }
 
     @Test
+    fun flushWritesAttachmentsDirectlyIntoArchiveFolder() {
+        PylonLog.i("Event", "leak context", fileName = "event")
+        val info = "{\"v\":1,\"meta\":{\"anomaly\":\"ml\"}}"
+
+        val archive = PylonLog.flush("ml", mapOf("info.log" to info))
+
+        assertNotNull(archive)
+        assertTrue(archive!!.name.startsWith("ml_"))
+        assertEquals(info, File(archive, "info.log").readText())
+        assertTrue(File(archive, "event.log").readText().contains("leak context"))
+    }
+
+    @Test
+    fun flushAsyncCollectsLazyAttachmentsAndWritesInfoLog() {
+        PylonLog.i("Event", "jank context", fileName = "jank")
+        PylonLog.flushAsync("jank") {
+            mapOf("info.log" to "{\"v\":1,\"reason\":\"frame_stall\"}")
+        }
+
+        val archive = temporaryFolder.root.listFiles()
+            .orEmpty()
+            .firstOrNull { it.isDirectory && it.name.startsWith("jank_") }
+        assertNotNull(archive)
+        assertTrue(File(archive, "info.log").readText().contains("frame_stall"))
+    }
+
+    @Test
+    fun attachmentOnlyArchiveStillCreatesFolderWhenLiveLogsAreEmpty() {
+        val info = "{\"v\":1}"
+
+        val archive = PylonLog.flush("ml", mapOf("info.log" to info))
+
+        assertNotNull(archive)
+        assertEquals(info, File(archive!!, "info.log").readText())
+    }
+
+    @Test
     fun uncaughtExceptionArchivesLogsIntoCrashFolder() {
         val delegated = AtomicReference<Throwable?>()
         val original = Thread.getDefaultUncaughtExceptionHandler()
@@ -164,6 +201,10 @@ class PylonLogTest {
             assertNotNull(jeFolder)
             assertTrue(File(jeFolder, "event.log").readText().contains("before crash"))
             assertTrue(File(jeFolder, "je.log").readText().contains("boom"))
+            val info = File(jeFolder, "info.log")
+            assertTrue(info.isFile)
+            assertTrue(info.readText().contains("\"v\":1"))
+            assertTrue(info.readText().contains("\"anomaly\":\"je\""))
             assertEquals("boom", delegated.get()?.message)
         } finally {
             PylonUncaughtExceptionHandler.resetForTest()
