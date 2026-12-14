@@ -43,6 +43,14 @@ internal object PylonAnrSystemState {
     @Volatile
     private var notRespondingFieldBlocked = false
 
+    /**
+     * ART creates the Signal Catcher once per process, so its tid is stable.
+     * Caching avoids listing `/proc/self/task` and reading every `comm` on each
+     * confirmation probe.
+     */
+    @Volatile
+    private var cachedSignalCatcherTid: Int? = null
+
     fun probe(manager: ActivityManager?, signalCatcherBaselineMillis: Long?): Evidence? {
         if (manager != null) {
             errorState(manager)?.let { return it }
@@ -59,10 +67,29 @@ internal object PylonAnrSystemState {
     fun signalCatcherCpuMillis(): Long? {
         val tid = signalCatcherTid() ?: return null
         val stat = runCatching { File("/proc/self/task/$tid/stat").readText() }.getOrNull()
-            ?: return null
+        if (stat == null) {
+            // The cached tid disappeared (or /proc is unreadable); rescan next time.
+            cachedSignalCatcherTid = null
+            return null
+        }
+        return parseCpuMillis(stat)
+    }
 
-        // The comm field may contain spaces and parens; the numeric fields
-        // start after the last ')'.
+    /**
+     * CPU time the whole process has consumed so far, in milliseconds, from
+     * `/proc/self/stat`. Comparing this with a baseline tells whether a stall
+     * was a busy loop/GC (CPU advancing) or a wait (CPU flat).
+     */
+    fun processCpuMillis(): Long? {
+        val stat = runCatching { File("/proc/self/stat").readText() }.getOrNull() ?: return null
+        return parseCpuMillis(stat)
+    }
+
+    /**
+     * utime/stime out of a `/proc/.../stat` line. The comm field can contain
+     * spaces and parens, so parsing starts after the last `)`.
+     */
+    private fun parseCpuMillis(stat: String): Long? {
         val close = stat.lastIndexOf(')')
         if (close < 0 || close + 2 >= stat.length) return null
         val fields = stat.substring(close + 2).trim().split(' ')
@@ -126,11 +153,16 @@ internal object PylonAnrSystemState {
     }
 
     private fun signalCatcherTid(): Int? {
+        cachedSignalCatcherTid?.let { return it }
         val tasks = File("/proc/self/task").list() ?: return null
         tasks.forEach { tid ->
             val comm = runCatching { File("/proc/self/task/$tid/comm").readText().trim() }
                 .getOrNull()
-            if (comm == "Signal Catcher") return tid.toIntOrNull()
+            if (comm == "Signal Catcher") {
+                val parsed = tid.toIntOrNull() ?: return@forEach
+                cachedSignalCatcherTid = parsed
+                return parsed
+            }
         }
         return null
     }

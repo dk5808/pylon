@@ -21,6 +21,8 @@ internal object PylonAnrTraceStore {
     private const val FILE_PREFIX = "anr_"
     private const val SYSTEM_PREFIX = "system_"
     private const val EXTENSION = "txt"
+    private const val SIDECAR_SUFFIX = ".meta.json"
+    private val PRUNED_EXTENSIONS = setOf(EXTENSION, "json")
     private const val MAX_BYTES = 64L * 1024L * 1024L
     private const val MILLIS_PER_DAY = 24L * 60L * 60L * 1000L
 
@@ -38,7 +40,15 @@ internal object PylonAnrTraceStore {
      *   relative to the log root.
      */
     fun create(root: File, wallMillis: Long, uptimeMillis: Long): Pair<File, String> =
-        create(root, "$FILE_PREFIX${wallMillis}_${uptimeMillis}.$EXTENSION")
+        create(root, nativeName(wallMillis, uptimeMillis))
+
+    /**
+     * Pure path calculation for [create]. Does no file I/O, so the watchdog
+     * thread can call it while the main thread is blocked; the dumper thread
+     * creates the directory before writing.
+     */
+    fun path(root: File, wallMillis: Long, uptimeMillis: Long): Pair<File, String> =
+        path(root, nativeName(wallMillis, uptimeMillis))
 
     /**
      * Reserves a file for a trace captured outside this process: the system ANR
@@ -47,11 +57,21 @@ internal object PylonAnrTraceStore {
      * directory listing makes the origin obvious.
      */
     fun createSystem(root: File, wallMillis: Long, uptimeMillis: Long): Pair<File, String> =
-        create(root, "$SYSTEM_PREFIX${wallMillis}_${uptimeMillis}.$EXTENSION")
+        create(root, systemName(wallMillis, uptimeMillis))
+
+    /** Pure path calculation for [createSystem]. */
+    fun pathSystem(root: File, wallMillis: Long, uptimeMillis: Long): Pair<File, String> =
+        path(root, systemName(wallMillis, uptimeMillis))
 
     /** Platform trace attached to a process death; keyed by its timestamp. */
     fun createExit(root: File, timestampMillis: Long): Pair<File, String> =
         create(root, "${SYSTEM_PREFIX}exit_$timestampMillis.$EXTENSION")
+
+    private fun nativeName(wallMillis: Long, uptimeMillis: Long): String =
+        "$FILE_PREFIX${wallMillis}_${uptimeMillis}.$EXTENSION"
+
+    private fun systemName(wallMillis: Long, uptimeMillis: Long): String =
+        "$SYSTEM_PREFIX${wallMillis}_${uptimeMillis}.$EXTENSION"
 
     /**
      * Finds the native trace closest to [wallMillis], so a next-launch
@@ -87,10 +107,26 @@ internal object PylonAnrTraceStore {
         return best?.let { "$DIRECTORY_NAME/${it.first.name}" }
     }
 
+    /**
+     * Small metadata sidecar written next to a native trace so a next-launch
+     * [PylonAnrConfidence.CONFIRMED_B] record can recover the Java-level
+     * context (`messages`, `pending`, `blocker`, ...) of the same freeze.
+     */
+    fun sidecarFile(traceFile: File): File =
+        File(traceFile.parentFile, traceFile.nameWithoutExtension + SIDECAR_SUFFIX)
+
+    /** Sidecar for a trace path relative to the log root. */
+    fun sidecarFile(root: File, traceRelativePath: String): File =
+        sidecarFile(File(root, traceRelativePath))
+
     private fun create(root: File, name: String): Pair<File, String> {
-        val directory = directory(root).apply { mkdirs() }
-        return File(directory, name) to "$DIRECTORY_NAME/$name"
+        val (file, relative) = path(root, name)
+        directory(root).mkdirs()
+        return file to relative
     }
+
+    private fun path(root: File, name: String): Pair<File, String> =
+        File(directory(root), name) to "$DIRECTORY_NAME/$name"
 
     /**
      * Deletes traces older than [retentionDays] and then the oldest ones until
@@ -100,7 +136,8 @@ internal object PylonAnrTraceStore {
      */
     fun prune(root: File, retentionDays: Long, now: Long = System.currentTimeMillis()): Int {
         val directory = directory(root)
-        val files = directory.listFiles().orEmpty().filter { it.isFile && it.extension == EXTENSION }
+        val files = directory.listFiles().orEmpty()
+            .filter { it.isFile && it.extension in PRUNED_EXTENSIONS }
         if (files.isEmpty()) return 0
 
         val days = retentionDays.coerceAtLeast(1L)

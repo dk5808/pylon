@@ -154,6 +154,13 @@ internal object PylonAnrMonitor {
     @Volatile
     private var signalCatcherBaselineMillis: Long? = null
 
+    /** Whole-process CPU time when the episode started. */
+    @Volatile
+    private var processCpuBaselineMillis: Long? = null
+
+    /** Last process CPU sample taken while the main thread still looked alive. */
+    private var lastHealthyProcessCpuMillis: Long? = null
+
     @Volatile
     private var lastConfirmProbeAtMillis = 0L
 
@@ -191,7 +198,6 @@ internal object PylonAnrMonitor {
         installNative(context)
         startDumper()
         startExitInfoReconciliation(context)
-        pruneTraces(SystemClock.uptimeMillis(), force = true)
 
         val thread = Thread({ loop() }, "pylon-anr-watchdog").apply {
             isDaemon = true
@@ -227,7 +233,7 @@ internal object PylonAnrMonitor {
         val handler = mainHandler ?: return
         while (true) {
             try {
-                Thread.sleep(HEARTBEAT_INTERVAL_MILLIS)
+                Thread.sleep(heartbeatIntervalMillis())
             } catch (_: InterruptedException) {
                 return
             }
@@ -235,20 +241,39 @@ internal object PylonAnrMonitor {
         }
     }
 
+    /**
+     * Never tick slower than a third of the configured stall threshold, so a
+     * threshold below the default 1s interval is still observable.
+     */
+    private fun heartbeatIntervalMillis(): Long =
+        (PylonConfig.anrStallThresholdMillis / 3).coerceIn(100L, HEARTBEAT_INTERVAL_MILLIS)
+
     private fun tick(handler: Handler) {
         val now = SystemClock.uptimeMillis()
         postHeartbeat(handler)
 
         val silence = now - lastBeatAtMillis
         val baseStall = PylonConfig.anrStallThresholdMillis
+        // Only sample CPU once the main thread has already missed a beat, so
+        // an idle app pays nothing; the last healthy sample becomes the
+        // baseline for the CPU delta over the stall.
+        val sampledCpu = if (silence >= 500L) PylonAnrSystemState.processCpuMillis() else null
         if (silence < baseStall) {
+            if (silence < 500L) {
+                lastHealthyProcessCpuMillis = null
+            } else if (sampledCpu != null) {
+                lastHealthyProcessCpuMillis = sampledCpu
+            }
             episode.reset()
             resetEpisodeEvidence()
             return
         }
 
         // A debugger stops the main thread on purpose; that is not an ANR.
-        if (Debug.isDebuggerConnected()) {
+        // `waitingForDebugger` covers the window before the debugger attaches.
+        val waitingForDebugger = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            Debug.waitingForDebugger()
+        if (Debug.isDebuggerConnected() || waitingForDebugger) {
             beat()
             episode.reset()
             resetEpisodeEvidence()
@@ -271,6 +296,9 @@ internal object PylonAnrMonitor {
         // system has any reason to dump a trace.
         if (signalCatcherBaselineMillis == null) {
             signalCatcherBaselineMillis = PylonAnrSystemState.signalCatcherCpuMillis()
+        }
+        if (processCpuBaselineMillis == null) {
+            processCpuBaselineMillis = lastHealthyProcessCpuMillis ?: sampledCpu
         }
 
         val (stallMillis, suspectMillis) = thresholdsFor(tier, baseStall)
@@ -295,6 +323,7 @@ internal object PylonAnrMonitor {
      */
     private fun resetEpisodeEvidence() {
         signalCatcherBaselineMillis = null
+        processCpuBaselineMillis = null
         lastConfirmProbeAtMillis = 0L
         confirmProbeCount = 0
     }
@@ -394,6 +423,10 @@ internal object PylonAnrMonitor {
             .takeUnless { it == PylonAnrType.UNKNOWN }
             ?: PylonAnrMessageParser.inferTypeFromSystemDetail(confirmDetail)
             ?: PylonAnrType.UNKNOWN
+        val processCpuMs = processCpuBaselineMillis?.let { baseline ->
+            PylonAnrSystemState.processCpuMillis()
+                ?.let { (it - baseline).coerceAtLeast(0L) }
+        }
         val record = PylonAnrRecord(
             confidence = confidence,
             stallMillis = silenceMillis,
@@ -403,7 +436,7 @@ internal object PylonAnrMonitor {
             focusedActivity = focusedActivity,
             processName = processName,
             messages = snapshotMessages(),
-            threadCount = Thread.activeCount(),
+            threadCount = procThreadCount(),
             heapUsedBytes = runtime.totalMemory() - runtime.freeMemory(),
             heapMaxBytes = runtime.maxMemory(),
             sdkInt = Build.VERSION.SDK_INT,
@@ -416,7 +449,8 @@ internal object PylonAnrMonitor {
             queueSize = queue?.size ?: 0,
             importance = importance,
             confirmSource = evidence?.source,
-            confirmDetail = confirmDetail
+            confirmDetail = confirmDetail,
+            processCpuMs = processCpuMs
         )
 
         // Never do the dump or file I/O on the watchdog thread: the main
@@ -496,6 +530,9 @@ internal object PylonAnrMonitor {
      */
     private fun startDumper() {
         val thread = Thread({
+            // Directory pruning is file I/O; doing it here keeps the main and
+            // watchdog threads free of it.
+            pruneTraces(SystemClock.uptimeMillis(), force = true)
             while (true) {
                 val request = try {
                     pendingDump.take()
@@ -508,15 +545,46 @@ internal object PylonAnrMonitor {
         thread.start()
     }
 
+    private data class TraceResult(
+        val written: Boolean,
+        val analysis: PylonAnrTraceAnalysis.MainThread? = null
+    )
+
     private fun persist(request: DumpRequest) {
+        pruneTraces(SystemClock.uptimeMillis())
+
         val systemTraceWritten = request.systemTrace?.let(::writeSystemTrace) ?: true
-        request.trace?.let { file -> writeTrace(file, request.record) }
-        val record = if (systemTraceWritten) {
+        var record = if (systemTraceWritten) {
             request.record
         } else {
             // Do not point at a file that was never written.
             request.record.copy(systemTrace = null)
         }
+
+        var writtenTrace: File? = null
+        request.trace?.let { file ->
+            val result = writeTrace(file, record)
+            if (result.written) {
+                writtenTrace = file
+                val analysis = result.analysis
+                if (analysis != null) {
+                    record = record.copy(
+                        blocker = analysis.blocker,
+                        mainState = analysis.state,
+                        mainWchan = analysis.wchan,
+                        mainCpuMs = analysis.cpuMillis
+                    )
+                }
+            } else {
+                // Same rule as systemTrace: never leave a dangling path.
+                record = record.copy(trace = null)
+            }
+        }
+
+        if (writtenTrace != null) {
+            writeSidecar(writtenTrace, record)
+        }
+
         PylonLog.w(anomaly.tag, record.toJson(), fileName = anomaly.code)
         if (request.archive || record.confidence.isConfirmed) {
             PylonLog.flushAsync(anomaly.code)
@@ -525,7 +593,10 @@ internal object PylonAnrMonitor {
 
     /** @return `true` when the file exists afterwards. */
     private fun writeSystemTrace(request: SystemTraceRequest): Boolean {
-        val error = runCatching { request.file.writeText(request.text) }.exceptionOrNull()
+        val error = runCatching {
+            request.file.parentFile?.mkdirs()
+            request.file.writeText(request.text)
+        }.exceptionOrNull()
         if (error != null) {
             PylonLog.w(
                 anomaly.tag,
@@ -538,7 +609,24 @@ internal object PylonAnrMonitor {
         return true
     }
 
-    private fun writeTrace(file: File, record: PylonAnrRecord) {
+    private fun writeSidecar(traceFile: File, record: PylonAnrRecord) {
+        val error = runCatching {
+            PylonAnrTraceStore.sidecarFile(traceFile).writeText(record.toJson())
+        }.exceptionOrNull()
+        if (error != null) {
+            PylonLog.w(
+                anomaly.tag,
+                "anr sidecar ${traceFile.name} | " +
+                    (error.message ?: error.javaClass.simpleName),
+                fileName = anomaly.code
+            )
+        }
+    }
+
+    private fun writeTrace(file: File, record: PylonAnrRecord): TraceResult {
+        // `reserveTrace` only computes the path (no file I/O on the watchdog
+        // thread), so the directory is created here before the native open.
+        runCatching { file.parentFile?.mkdirs() }
         val trigger = "confidence=${record.confidence.wire}" +
             " type=${record.type.wire}" +
             " tier=${record.tier.wire}" +
@@ -550,18 +638,48 @@ internal object PylonAnrMonitor {
             // anr.log so a missing trace is visible without opening it.
             PylonLog.w(anomaly.tag, "native trace ${file.name} | $summary", fileName = anomaly.code)
         }
+
+        // Java stacks fill the gap the native unwinder cannot cover (Java
+        // method names, input ANRs without a pending message). Best effort and
+        // time-bounded, and appended even when the native dump only left an
+        // error header behind.
+        val javaStack = PylonAnrJavaStack.capture()
+        if (!javaStack.isNullOrBlank()) {
+            val javaError = runCatching {
+                file.parentFile?.mkdirs()
+                if (!file.exists()) {
+                    file.writeText("----- pylon anr (native unavailable) -----\n")
+                }
+                file.appendText("\n$javaStack")
+            }.exceptionOrNull()
+            if (javaError != null) {
+                PylonLog.w(
+                    anomaly.tag,
+                    "java stack ${file.name} | " +
+                        (javaError.message ?: javaError.javaClass.simpleName),
+                    fileName = anomaly.code
+                )
+            }
+        }
+
+        val written = file.isFile && file.length() > 0L
+        if (!written) return TraceResult(written = false)
+
+        val analysis = runCatching {
+            PylonAnrTraceAnalysis.analyze(file.readText())
+        }.getOrNull()
+        return TraceResult(written = true, analysis = analysis)
     }
 
-    /** Reserves a trace file, or `null` when the native layer is not usable. */
+    /** Reserves a trace path, or `null` when the native layer is not usable. */
     private fun reserveTrace(wallMillis: Long, now: Long): Pair<File, String>? {
         val root = traceRoot ?: return null
         if (!nativeReady) return null
-        pruneTraces(now)
-        return runCatching { PylonAnrTraceStore.create(root, wallMillis, now) }.getOrNull()
+        return runCatching { PylonAnrTraceStore.path(root, wallMillis, now) }.getOrNull()
     }
 
     /**
-     * Reserves a file for the stack the system collected itself. Only
+     * Reserves a path for the stack the system collected itself. Only
      * `getProcessesInErrorState()` carries it, and only on some builds; when it
      * is missing the record simply has no `systemTrace`.
      */
@@ -572,9 +690,8 @@ internal object PylonAnrMonitor {
     ): SystemTraceRequest? {
         val text = evidence?.stackTrace?.takeIf { it.isNotBlank() } ?: return null
         val root = traceRoot ?: return null
-        pruneTraces(now)
         val (file, path) = runCatching {
-            PylonAnrTraceStore.createSystem(root, wallMillis, now)
+            PylonAnrTraceStore.pathSystem(root, wallMillis, now)
         }.getOrNull() ?: return null
         return SystemTraceRequest(file, path, text)
     }
@@ -682,6 +799,10 @@ internal object PylonAnrMonitor {
         }
         return result
     }
+
+    /** Thread count from `/proc` (all native threads), not just Java threads. */
+    private fun procThreadCount(): Int =
+        File("/proc/self/task").list()?.size?.takeIf { it > 0 } ?: Thread.activeCount()
 
     private fun resolveProcessName(context: Context): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

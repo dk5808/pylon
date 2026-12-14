@@ -429,15 +429,115 @@ struct ThreadInfo {
   std::string name;
   ThreadStat stat;
   std::string wchan;
+  std::string syscall;
+  std::string status;
+  std::string sched;
 };
+
+std::string ReadTaskFile(int tid, const char* file, size_t capacity) {
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/self/task/%d/%s", tid, file);
+  return ReadFileTrimmed(path, capacity);
+}
+
+// Extracts a `key : value` pair from a /proc text file.
+bool FindProcField(const std::string& raw, const char* key, std::string* value) {
+  const std::string needle(key);
+  size_t line_start = 0;
+  while (line_start < raw.size()) {
+    size_t line_end = raw.find('\n', line_start);
+    if (line_end == std::string::npos) {
+      line_end = raw.size();
+    }
+    std::string line = raw.substr(line_start, line_end - line_start);
+    size_t colon = line.find(':');
+    if (colon != std::string::npos) {
+      size_t key_begin = line.find_first_not_of(" \t");
+      if (key_begin != std::string::npos && key_begin < colon) {
+        size_t key_end = colon;
+        while (key_end > key_begin && (line[key_end - 1] == ' ' || line[key_end - 1] == '\t')) {
+          --key_end;
+        }
+        if (line.compare(key_begin, key_end - key_begin, needle) == 0) {
+          size_t value_begin = line.find_first_not_of(" \t", colon + 1);
+          if (value_begin == std::string::npos) {
+            value->clear();
+          } else {
+            *value = line.substr(value_begin);
+          }
+          return true;
+        }
+      }
+    }
+    line_start = line_end + 1;
+  }
+  return false;
+}
+
+// `/proc/self/task/<tid>/status` context switch counters.
+std::string FormatContextSwitches(const std::string& raw) {
+  if (raw.empty()) {
+    return std::string();
+  }
+  std::string out;
+  auto append = [&](const char* key, const char* label) {
+    std::string value;
+    if (!FindProcField(raw, key, &value) || value.empty()) {
+      return;
+    }
+    if (!out.empty()) {
+      out += ' ';
+    }
+    out += label;
+    out += '=';
+    out += value;
+  };
+  append("voluntary_ctxt_switches", "voluntary");
+  append("nonvoluntary_ctxt_switches", "nonvoluntary");
+  return out;
+}
+
+// Selected scheduler counters from `/proc/self/task/<tid>/sched`. Shows
+// whether a thread was running, waiting to run or sleeping before the signal.
+std::string FormatSched(const std::string& raw) {
+  if (raw.empty()) {
+    return std::string();
+  }
+  struct Field {
+    const char* key;
+    const char* label;
+  };
+  static const Field kFields[] = {
+      {"se.exec_start", "exec_start"},
+      {"se.sum_exec_runtime", "runtime"},
+      {"se.statistics.wait_sum", "wait_sum"},
+      {"se.statistics.wait_count", "wait_count"},
+      {"se.statistics.iowait_sum", "iowait_sum"},
+      {"nr_switches", "switches"},
+      {"nr_voluntary_switches", "voluntary_switches"},
+      {"nr_involuntary_switches", "involuntary_switches"},
+  };
+  std::string out;
+  for (const Field& field : kFields) {
+    std::string value;
+    if (!FindProcField(raw, field.key, &value) || value.empty()) {
+      continue;
+    }
+    if (!out.empty()) {
+      out += ' ';
+    }
+    out += field.label;
+    out += '=';
+    out += value;
+  }
+  return out;
+}
 
 ThreadInfo ReadThreadInfo(int tid, const char* fallback_name) {
   ThreadInfo info;
   info.tid = tid;
 
-  char path[64];
-  snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
-  info.name = ReadFileTrimmed(path);
+  info.name = ReadTaskFile(tid, "comm", 512);
   if (info.name.empty() && fallback_name != nullptr) {
     info.name = fallback_name;
   }
@@ -447,11 +547,14 @@ ThreadInfo ReadThreadInfo(int tid, const char* fallback_name) {
 
   info.stat = ReadThreadStat(tid);
 
-  snprintf(path, sizeof(path), "/proc/self/task/%d/wchan", tid);
-  info.wchan = ReadFileTrimmed(path);
+  info.wchan = ReadTaskFile(tid, "wchan", 512);
   if (info.wchan == "0") {
     info.wchan.clear();
   }
+
+  info.syscall = ReadTaskFile(tid, "syscall", 256);
+  info.status = FormatContextSwitches(ReadTaskFile(tid, "status", 2048));
+  info.sched = FormatSched(ReadTaskFile(tid, "sched", 4096));
   return info;
 }
 
@@ -467,6 +570,15 @@ void WriteThreadHeader(FILE* out, const ThreadInfo& info) {
     fprintf(out, " wchan=%s", info.wchan.c_str());
   }
   fprintf(out, " -----\n");
+  if (!info.syscall.empty()) {
+    fprintf(out, "  syscall: %s\n", info.syscall.c_str());
+  }
+  if (!info.status.empty()) {
+    fprintf(out, "  ctxt: %s\n", info.status.c_str());
+  }
+  if (!info.sched.empty()) {
+    fprintf(out, "  sched: %s\n", info.sched.c_str());
+  }
 }
 
 // debuggerd's format, without the `!soname` and `(offset ...)` decorations
@@ -587,6 +699,7 @@ void DumpSelfThread(FILE* out, unwindstack::LocalUpdatableMaps* maps,
   unwindstack::RegsGetLocal(regs.get());
   WriteThreadHeader(out, info);
   unwindstack::Unwinder unwinder(kMaxFrames, maps, regs.get(), memory);
+  unwinder.SetEmbeddedSoname(false);
   unwinder.Unwind();
   WriteFrames(out, unwinder);
 }

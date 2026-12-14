@@ -111,6 +111,25 @@ class PylonAnrRecordTest {
     }
 
     @Test
+    fun writesTheBlockerAndMainThreadEvidence() {
+        val json = record(emptyList()).copy(
+            blocker = PylonAnrBlocker.JAVA_LOCK,
+            mainState = "S",
+            mainWchan = "futex_wait",
+            mainCpuMs = 1_030L,
+            processCpuMs = 250L
+        ).toJson()
+
+        assertTrue(json.contains("\"blocker\":\"java_lock\""))
+        assertTrue(json.contains("\"mainState\":\"S\""))
+        assertTrue(json.contains("\"mainWchan\":\"futex_wait\""))
+        assertTrue(json.contains("\"mainCpuMs\":1030"))
+        assertTrue(json.contains("\"processCpuMs\":250"))
+        assertTrue(record(emptyList()).toJson().contains("\"blocker\":null"))
+        assertTrue(record(emptyList()).toJson().contains("\"processCpuMs\":null"))
+    }
+
+    @Test
     fun writesTheConfirmationSource() {
         val json = record(emptyList()).copy(
             confidence = PylonAnrConfidence.CONFIRMED_A,

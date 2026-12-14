@@ -106,7 +106,17 @@ internal data class PylonAnrRecord(
     val exitStatus: Int? = null,
     val exitDescription: String? = null,
     val pssKb: Long = 0L,
-    val rssKb: Long = 0L
+    val rssKb: Long = 0L,
+    /** Coarse blocking cause derived from the main-thread stack. */
+    val blocker: PylonAnrBlocker? = null,
+    /** Main thread /proc state at capture time, e.g. `S` or `R`. */
+    val mainState: String? = null,
+    /** Kernel wait channel of the main thread, when readable. */
+    val mainWchan: String? = null,
+    /** Main thread CPU time at capture time, in milliseconds. */
+    val mainCpuMs: Long? = null,
+    /** Process CPU time spent between the start of the stall and emission. */
+    val processCpuMs: Long? = null
 ) {
 
     fun toJson(): String = buildString(384) {
@@ -143,6 +153,11 @@ internal data class PylonAnrRecord(
         append("\"heapUsed\":").append(heapUsedBytes).append(',')
         append("\"heapMax\":").append(heapMaxBytes).append(',')
         append("\"sdkInt\":").append(sdkInt).append(',')
+        append("\"blocker\":").append(jsonStringOrNull(blocker?.wire)).append(',')
+        append("\"mainState\":").append(jsonStringOrNull(mainState)).append(',')
+        append("\"mainWchan\":").append(jsonStringOrNull(mainWchan)).append(',')
+        append("\"mainCpuMs\":").append(jsonLongOrNull(mainCpuMs)).append(',')
+        append("\"processCpuMs\":").append(jsonLongOrNull(processCpuMs)).append(',')
         append("\"messages\":[")
         messages.forEachIndexed { index, message ->
             if (index > 0) append(',')
@@ -156,6 +171,9 @@ internal data class PylonAnrRecord(
 
         private fun jsonStringOrNull(value: String?): String =
             if (value == null) "null" else jsonString(value)
+
+        private fun jsonLongOrNull(value: Long?): String =
+            value?.toString() ?: "null"
 
         private fun jsonPending(pending: PylonAnrPending?): String {
             if (pending == null) return "null"
