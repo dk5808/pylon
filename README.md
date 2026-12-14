@@ -127,6 +127,6 @@ pylon {
 
 ## License
 
-暂未确定。开源发布前建议补充 `LICENSE` 文件（MIT 或 Apache-2.0）。
+本项目采用 [Apache License 2.0](LICENSE)。
 
 `pylon/src/main/cpp/third_party/libunwindstack` 内置了 AOSP `libunwindstack` 的精简副本，遵循 Apache-2.0，来源与本地改动见该目录下的 `LICENSE` 与 `README.pylon.md`。
