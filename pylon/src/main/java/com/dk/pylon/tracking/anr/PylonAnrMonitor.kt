@@ -106,9 +106,16 @@ internal object PylonAnrMonitor {
 
     private val messages = arrayOfNulls<String>(MESSAGE_RING_SIZE)
 
-    /** Total printer invocations; also the next ring slot after wrap-around. */
+    /**
+     * Total printer invocations; also the next ring slot after wrap-around.
+     *
+     * A `Long` even though only the low 5 bits matter: the printer runs on the
+     * main thread without a try/catch, and an `Int` counter that wraps around
+     * after ~2^31 dispatches would make `% MESSAGE_RING_SIZE` go negative and
+     * throw `ArrayIndexOutOfBoundsException` there.
+     */
     @Volatile
-    private var messageCount = 0
+    private var messageCount = 0L
 
     private var watchdog: Thread? = null
     private var mainHandler: Handler? = null
@@ -633,7 +640,7 @@ internal object PylonAnrMonitor {
 
     private fun recordMessage(message: String) {
         val index = messageCount
-        messages[index % MESSAGE_RING_SIZE] =
+        messages[(index % MESSAGE_RING_SIZE).toInt()] =
             if (message.length <= MESSAGE_MAX_CHARS) message else message.take(MESSAGE_MAX_CHARS)
         messageCount = index + 1
         trackDispatch(message)
@@ -665,12 +672,12 @@ internal object PylonAnrMonitor {
     /** Oldest first, so the last element is the message that started the stall. */
     private fun snapshotMessages(): List<String> {
         val count = messageCount
-        val size = if (count < MESSAGE_RING_SIZE) count else MESSAGE_RING_SIZE
+        val size = if (count < MESSAGE_RING_SIZE) count.toInt() else MESSAGE_RING_SIZE
         if (size == 0) return emptyList()
 
         val result = ArrayList<String>(size)
         for (offset in size - 1 downTo 0) {
-            val slot = (count - 1 - offset) % MESSAGE_RING_SIZE
+            val slot = ((count - 1 - offset) % MESSAGE_RING_SIZE).toInt()
             messages[slot]?.let(result::add)
         }
         return result

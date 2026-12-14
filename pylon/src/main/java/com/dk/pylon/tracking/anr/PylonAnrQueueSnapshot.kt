@@ -61,7 +61,7 @@ internal object PylonAnrQueueSnapshot {
 
     private fun describe(message: Message): String = buildString {
         append("what=").append(message.what)
-        append(" what=").append(message.`when`)
+        append(" when=").append(message.`when`)
         message.obj?.let { append(" obj=").append(it.javaClass.name) }
     }
 }
