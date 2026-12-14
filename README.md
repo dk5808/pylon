@@ -115,35 +115,37 @@ Activity 创建
 
 ## 快速开始
 
-### 1. 添加依赖
+推荐不要直接让宿主 `app` 模块长期 `implementation(project(":pylon"))`。用一个独立的集成模块（下面以 `:pylon-adapter` 为例）封装 Pylon，再由宿主按构建类型引用：debug 使用 `debugImplementation`，release 不依赖，避免把采集库、原生 `.so`、初始化 Provider 和运行时采集带进正式包。
 
-当前源码仓库：
+### 1. 创建集成模块
 
-```kotlin
-dependencies {
-    implementation(project(":pylon"))
-}
-```
-
-发布到 Maven 后（示例坐标，需先在发布配置里设置好 group/version）：
+在宿主工程中新建一个 Android Library 模块 `:pylon-adapter`（名字任意），并在 `settings.gradle.kts` 中引入：
 
 ```kotlin
-dependencies {
-    implementation("com.dk.pylon:pylon:0.1.0")
-}
+include(":pylon-adapter")
 ```
 
-### 2. 应用插件
-
-当前源码仓库，`settings.gradle.kts` 已经包含 `includeBuild("build-logic")`，因此不需要版本号：
+在 `pylon-adapter/build.gradle.kts` 中集成 Pylon：
 
 ```kotlin
 plugins {
+    id("com.android.library")
     id("com.dk.pylon")
+}
+
+android {
+    namespace = "com.example.pylon.adapter"
+}
+
+dependencies {
+    // 当前源码仓库
+    implementation(project(":pylon"))
+    // 发布到 Maven 后（示例坐标，需先在发布配置里设置好 group/version）：
+    // implementation("com.dk.pylon:pylon:0.1.0")
 }
 ```
 
-发布到 Maven / Gradle Plugin Portal 后：
+当前源码仓库的 `settings.gradle.kts` 已经包含 `includeBuild("build-logic")`，因此不需要版本号；发布到 Maven / Gradle Plugin Portal 后，插件改为：
 
 ```kotlin
 plugins {
@@ -151,22 +153,29 @@ plugins {
 }
 ```
 
+### 2. 宿主按构建类型接入
+
+在宿主 `app/build.gradle.kts` 中只让 debug 构建依赖集成模块：
+
+```kotlin
+dependencies {
+    debugImplementation(project(":pylon-adapter"))
+}
+```
+
+需要某个非 debug 构建也开启采集时，改成 `implementation(project(":pylon-adapter"))`，或按 flavor 使用 `"<flavor>Implementation"(project(":pylon-adapter"))`。
+
 ### 3. 完成
 
 不需要在 `Application`、`Activity`、`Service` 等类里写任何 Pylon 代码。
 
 ## 构建类型
 
-**不区分 debug / release。** 插件通过 `androidComponents.onVariants` 对所有 variant 默认插桩，正式测试和线上使用 release 包也能完整采集，不依赖 debug 包。
+**Pylon 的环境区分通过「集成模块 + debugImplementation」完成，而不是在插件内部区分 debug / release。**
 
-Release 构建同样安全：
-
-- ASM 插桩发生在 D8/R8 之前；
-- R8 会一并处理注入调用，不会把 `PylonInjected` 裁掉；
-- `consumer-rules.pro` 保留 Compose 反射入口；
-- 已在 release APK 中验证 `Service` / `Receiver` / `Provider` 的注入调用仍然存在。
-
-如果需要在某个构建里整体关闭 AOP，可以显式配置：
+- debug 构建依赖 `:pylon-adapter`，Pylon 的 AAR、`libpylon-anr.so`、`ContentProvider` 初始化、运行时采集和日志能力自动生效；
+- release 构建不依赖 `:pylon-adapter`，Pylon 及其全部依赖不会进入 APK，没有体积、启动和运行时开销；
+- 如果宿主自己的 `Service` / `BroadcastReceiver` / `ContentProvider` 需要 ASM 插桩，`com.dk.pylon` 插件需要应用到包含这些组件的模块。插件当前不按 variant 过滤，会对所应用模块的所有 variant 插桩，因此该模块在需要插桩的构建里仍要保留 Pylon 依赖，或在不插桩的构建里显式关闭：
 
 ```kotlin
 pylon {
@@ -174,7 +183,14 @@ pylon {
 }
 ```
 
-运行时采集（Activity / Fragment / View / Compose）由依赖配置决定；正常接入时使用 `implementation` 即可，debug 和 release 都生效。
+如果只使用 Activity / Fragment / View / Compose 的运行时采集，把插件和 `:pylon` 依赖都放在 `:pylon-adapter` 里即可，release 构建不依赖它。
+
+对于应用了插件的构建，Release 打包仍然安全：
+
+- ASM 插桩发生在 D8/R8 之前；
+- R8 会一并处理注入调用，不会把 `PylonInjected` 裁掉；
+- `consumer-rules.pro` 保留 Compose 反射入口；
+- 已在 release APK 中验证 `Service` / `Receiver` / `Provider` 的注入调用仍然存在。
 
 ## 日志
 
@@ -725,7 +741,7 @@ pylon/
 
 **debug 和 release 要分开配置吗？**
 
-不需要。默认所有 variant（包括 release）都插桩，正式测试直接用 release 包即可。只有在需要整体关闭 AOP 时才配置 `pylon { enabled = false }`。
+推荐分开：用集成模块封装 Pylon，宿主在 debug 中使用 `debugImplementation(project(":pylon-adapter"))`，release 不依赖，Pylon 不会进入正式包。`com.dk.pylon` 插件本身不按 variant 过滤，应用到哪个模块就会对该模块所有 variant 插桩；只有在需要整体关闭 AOP 时才配置 `pylon { enabled = false }`。
 
 **混淆后还能用吗？**
 
