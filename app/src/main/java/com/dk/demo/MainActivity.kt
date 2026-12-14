@@ -45,6 +45,8 @@ class MainActivity : ComponentActivity() {
                         Spacer(modifier = Modifier.height(16.dp))
                         JankDemoButton()
                         Spacer(modifier = Modifier.height(16.dp))
+                        MildJankDemoButton()
+                        Spacer(modifier = Modifier.height(16.dp))
                         AnrDemoButton()
                         Spacer(modifier = Modifier.height(16.dp))
                         ComponentDemoButtons()
@@ -113,6 +115,19 @@ private fun JankDemoButton() {
         }
     ) {
         Text("Trigger jank (500ms)")
+    }
+}
+
+@Composable
+private fun MildJankDemoButton() {
+    Button(
+        onClick = {
+            // Above the relative frame-budget jank threshold but below the
+            // 200ms main-thread stall threshold: visible in Frame summary only.
+            Thread.sleep(80L)
+        }
+    ) {
+        Text("Trigger mild jank (80ms)")
     }
 }
 

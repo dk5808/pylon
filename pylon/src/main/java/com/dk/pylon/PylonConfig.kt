@@ -14,6 +14,8 @@ internal object PylonConfig {
 
     const val DEFAULT_LOG_TRACE_DURATION_SECONDS: Long = 5 * 60L
     const val DEFAULT_JANK_THRESHOLD_MILLIS: Long = 200L
+    const val DEFAULT_JANK_FRAME_MULTIPLIER: Float = 2.0f
+    const val DEFAULT_JANK_SUMMARY_INTERVAL_SECONDS: Long = 60L
     const val DEFAULT_ANR_RETENTION_DAYS: Long = 7L
     const val DEFAULT_ANR_STALL_THRESHOLD_MILLIS: Long = 3_000L
     const val DEFAULT_ANR_SUSPECT_THRESHOLD_MILLIS: Long = 5_000L
@@ -33,15 +35,45 @@ internal object PylonConfig {
 
     /**
      * UI-thread frame work or touch dispatch delay that is considered a real
-     * jank, in milliseconds. Values below 1 ms are clamped to 1 ms.
+     * main-thread stall, in milliseconds. Values below 1 ms are clamped to 1 ms.
      *
      * Frame drops caused only by GPU/present backpressure stay below this
-     * threshold, so they are not reported as main-thread jank.
+     * threshold, so they are not reported as main-thread stalls. Frame jank
+     * rate/summary uses [jankFrameMultiplier] separately.
      */
     @Volatile
     var jankThresholdMillis: Long = DEFAULT_JANK_THRESHOLD_MILLIS
         set(value) {
             field = value.coerceAtLeast(1L)
+        }
+
+    /**
+     * Multiplier applied to the per-frame budget when classifying a frame as
+     * jank for the frame summary. The default `2.0` treats a frame taking more
+     * than two refresh intervals as jank. Zero is allowed as a test hook and
+     * marks every frame as jank; negative or non-finite values fall back to the
+     * default, and values above 100 are clamped.
+     */
+    @Volatile
+    var jankFrameMultiplier: Float = DEFAULT_JANK_FRAME_MULTIPLIER
+        set(value) {
+            field = when {
+                !value.isFinite() -> DEFAULT_JANK_FRAME_MULTIPLIER
+                value < 0f -> DEFAULT_JANK_FRAME_MULTIPLIER
+                else -> value.coerceAtMost(100f)
+            }
+        }
+
+    /**
+     * How often a cumulative `Frame summary` line is written for an active
+     * window, in seconds. Zero disables periodic summaries; a final summary is
+     * still emitted when the window is paused or destroyed. Negative values are
+     * clamped to zero.
+     */
+    @Volatile
+    var jankSummaryIntervalSeconds: Long = DEFAULT_JANK_SUMMARY_INTERVAL_SECONDS
+        set(value) {
+            field = value.coerceAtLeast(0L)
         }
 
     /**
@@ -161,6 +193,8 @@ internal object PylonConfig {
     internal fun reset() {
         logTraceDurationSeconds = DEFAULT_LOG_TRACE_DURATION_SECONDS
         jankThresholdMillis = DEFAULT_JANK_THRESHOLD_MILLIS
+        jankFrameMultiplier = DEFAULT_JANK_FRAME_MULTIPLIER
+        jankSummaryIntervalSeconds = DEFAULT_JANK_SUMMARY_INTERVAL_SECONDS
         anrMode = PylonAnrMode.MAXIMUM
         anrAllowInRelease = false
         anrRetentionDays = DEFAULT_ANR_RETENTION_DAYS

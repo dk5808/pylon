@@ -76,6 +76,14 @@ internal class PylonLogInitializer : ContentProvider() {
                         PylonConfig.jankThresholdMillis =
                             values.getLong(RESULT_JANK_THRESHOLD_MILLIS)
                     }
+                    if (values.containsKey(RESULT_JANK_FRAME_MULTIPLIER)) {
+                        PylonConfig.jankFrameMultiplier =
+                            values.getFloat(RESULT_JANK_FRAME_MULTIPLIER)
+                    }
+                    if (values.containsKey(RESULT_JANK_SUMMARY_INTERVAL_SECONDS)) {
+                        PylonConfig.jankSummaryIntervalSeconds =
+                            values.getLong(RESULT_JANK_SUMMARY_INTERVAL_SECONDS)
+                    }
                     if (values.containsKey(RESULT_ANR_MODE)) {
                         PylonAnrMode.fromWire(values.getString(RESULT_ANR_MODE))
                             ?.let { PylonConfig.anrMode = it }
@@ -121,6 +129,14 @@ internal class PylonLogInitializer : ContentProvider() {
                     putLong(
                         RESULT_JANK_THRESHOLD_MILLIS,
                         PylonConfig.jankThresholdMillis
+                    )
+                    putFloat(
+                        RESULT_JANK_FRAME_MULTIPLIER,
+                        PylonConfig.jankFrameMultiplier
+                    )
+                    putLong(
+                        RESULT_JANK_SUMMARY_INTERVAL_SECONDS,
+                        PylonConfig.jankSummaryIntervalSeconds
                     )
                     putString(RESULT_ANR_MODE, PylonConfig.anrMode.wire)
                     putLong(RESULT_ANR_RETENTION_DAYS, PylonConfig.anrRetentionDays)
@@ -185,6 +201,9 @@ internal class PylonLogInitializer : ContentProvider() {
         const val RESULT_LOGCAT_ENABLED: String = "enabled"
         const val RESULT_LOG_TRACE_DURATION_SECONDS: String = "logTraceDurationSeconds"
         const val RESULT_JANK_THRESHOLD_MILLIS: String = "jankThresholdMillis"
+        const val RESULT_JANK_FRAME_MULTIPLIER: String = "jankFrameMultiplier"
+        const val RESULT_JANK_SUMMARY_INTERVAL_SECONDS: String =
+            "jankSummaryIntervalSeconds"
         const val RESULT_ANR_MODE: String = "anrMode"
         const val RESULT_ANR_RETENTION_DAYS: String = "anrRetentionDays"
         const val RESULT_ANR_STALL_THRESHOLD_MILLIS: String = "anrStallThresholdMillis"

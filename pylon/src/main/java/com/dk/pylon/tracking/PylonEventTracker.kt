@@ -25,6 +25,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentManager
 import com.dk.pylon.log.PylonLog
 import com.dk.pylon.tracking.anr.PylonAnrMonitor
+import com.dk.pylon.tracking.jank.PylonJankStateTracker
 
 /**
  * Runtime auto-tracking entry point.
@@ -155,10 +156,16 @@ internal object PylonEventTracker {
         }
 
         override fun onFragmentResumed(fm: FragmentManager, f: Fragment) {
+            f.activity?.window?.let { window ->
+                PylonJankStateTracker.onFragmentResumed(window, f.javaClass.name)
+            }
             trackFragment("onResume", f)
         }
 
         override fun onFragmentPaused(fm: FragmentManager, f: Fragment) {
+            f.activity?.window?.let { window ->
+                PylonJankStateTracker.onFragmentPaused(window, f.javaClass.name)
+            }
             trackFragment("onPause", f)
         }
 
@@ -171,6 +178,9 @@ internal object PylonEventTracker {
         }
 
         override fun onFragmentDestroyed(fm: FragmentManager, f: Fragment) {
+            f.activity?.window?.let { window ->
+                PylonJankStateTracker.onFragmentPaused(window, f.javaClass.name)
+            }
             trackFragment("onDestroy", f)
         }
     }
@@ -219,8 +229,8 @@ internal object PylonEventTracker {
                     if (!inputStallReported) {
                         inputStallReported = runCatching {
                             PylonJankMonitor.reportInputDelay(
-                                event.eventTime,
-                                activity.javaClass.name
+                                activity,
+                                event.eventTime
                             )
                         }.getOrDefault(false)
                     }
@@ -253,6 +263,9 @@ internal object PylonEventTracker {
 
         val clickable = findClickableAncestor(target) ?: return
         val (label, detail) = describeView(activity, clickable)
+        activity.window?.let { window ->
+            PylonJankStateTracker.onClick(window, label)
+        }
         trackComponent("View", "click", label, detail.ifEmpty { null })
     }
 
@@ -412,6 +425,9 @@ internal object PylonEventTracker {
             findFragmentName(activity, ownerView)?.let {
                 append(" | fragment=").append(it)
             }
+        }
+        activity.window?.let { window ->
+            PylonJankStateTracker.onClick(window, label)
         }
         trackComponent("Compose", "click", label, detail)
         return true
