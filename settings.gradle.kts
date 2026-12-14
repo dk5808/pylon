@@ -26,3 +26,4 @@ dependencyResolutionManagement {
 rootProject.name = "pylon"
 include(":app")
 include(":pylon")
+include(":pylon-adapter")

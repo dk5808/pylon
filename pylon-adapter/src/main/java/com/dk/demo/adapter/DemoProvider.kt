@@ -1,4 +1,4 @@
-package com.dk.demo
+package com.dk.demo.adapter
 
 import android.content.ContentProvider
 import android.content.ContentValues

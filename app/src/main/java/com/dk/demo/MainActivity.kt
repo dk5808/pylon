@@ -1,6 +1,7 @@
 package com.dk.demo
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -149,22 +150,29 @@ private fun AnrDemoButton() {
 @Composable
 private fun ComponentDemoButtons() {
     val context = LocalContext.current
+    val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    if (!debuggable) return
 
     Button(onClick = {
-        context.startService(Intent(context, DemoService::class.java))
+        context.startService(
+            Intent().setClassName(context, "com.dk.demo.adapter.DemoService")
+        )
     }) {
         Text("Start service")
     }
     Spacer(modifier = Modifier.height(8.dp))
     Button(onClick = {
-        context.stopService(Intent(context, DemoService::class.java))
+        context.stopService(
+            Intent().setClassName(context, "com.dk.demo.adapter.DemoService")
+        )
     }) {
         Text("Stop service")
     }
     Spacer(modifier = Modifier.height(8.dp))
     Button(onClick = {
         context.sendBroadcast(
-            Intent(context, DemoReceiver::class.java)
+            Intent()
+                .setClassName(context, "com.dk.demo.adapter.DemoReceiver")
                 .setAction("com.dk.demo.TRACK_EVENT")
         )
     }) {

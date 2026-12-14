@@ -24,6 +24,7 @@ Pylon 会自动采集四大组件生命周期、Fragment 生命周期、View 点
 | 模块 | 说明 |
 | --- | --- |
 | `:pylon` | Android Library，埋点与日志实现 |
+| `:pylon-adapter` | 集成模块，封装 Pylon 依赖和 Demo 组件，仅 debug 构建引入 |
 | `:app` | Demo 应用，包名 `com.dk.demo` |
 | `build-logic` | Gradle 插件，编译期 ASM 插桩 |
 
@@ -80,6 +81,8 @@ dependencies {
 ### 3. 完成
 
 不需要在 `Application`、`Activity`、`Service` 等类里写任何 Pylon 代码。
+
+本仓库的 `:app` 已按该方案通过 `debugImplementation(project(":pylon-adapter"))` 接入，可直接参考。
 
 ## 构建类型
 

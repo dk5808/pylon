@@ -1,7 +1,6 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
-    id("com.dk.pylon")
 }
 
 android {
@@ -38,7 +37,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":pylon"))
+    debugImplementation(project(":pylon-adapter"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)

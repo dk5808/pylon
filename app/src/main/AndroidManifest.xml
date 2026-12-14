@@ -23,23 +23,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <service
-            android:name=".DemoService"
-            android:exported="false" />
-
-        <receiver
-            android:name=".DemoReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.dk.demo.TRACK_EVENT" />
-            </intent-filter>
-        </receiver>
-
-        <provider
-            android:name=".DemoProvider"
-            android:authorities="${applicationId}.demo"
-            android:exported="false" />
     </application>
 
 </manifest>

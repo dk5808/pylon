@@ -1,4 +1,4 @@
-package com.dk.demo
+package com.dk.demo.adapter
 
 import android.app.Service
 import android.content.Intent
