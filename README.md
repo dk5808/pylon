@@ -115,7 +115,7 @@ Activity 创建
 
 ## 快速开始
 
-推荐不要直接让宿主 `app` 模块长期 `implementation(project(":pylon"))`。用一个独立的集成模块（下面以 `:pylon-adapter` 为例）封装 Pylon，再由宿主按构建类型引用：debug 使用 `debugImplementation`，release 不依赖，避免把采集库、原生 `.so`、初始化 Provider 和运行时采集带进正式包。
+推荐不要直接在宿主 `app` 模块里引入 Pylon。用一个独立的集成模块（下面以 `:pylon-adapter` 为例）通过远程 Maven 依赖封装 Pylon，再由宿主按构建类型引用：debug 使用 `debugImplementation`，release 不依赖，避免把采集库、原生 `.so`、初始化 Provider 和运行时采集带进正式包。
 
 ### 1. 创建集成模块
 
@@ -125,12 +125,12 @@ Activity 创建
 include(":pylon-adapter")
 ```
 
-在 `pylon-adapter/build.gradle.kts` 中集成 Pylon：
+在 `pylon-adapter/build.gradle.kts` 中通过远程仓库依赖集成 Pylon（坐标与版本为示例，按实际发布仓库配置；添加 `mavenCentral()` 或对应私有仓库）：
 
 ```kotlin
 plugins {
     id("com.android.library")
-    id("com.dk.pylon")
+    id("com.dk.pylon") version "0.1.0"
 }
 
 android {
@@ -138,18 +138,7 @@ android {
 }
 
 dependencies {
-    // 当前源码仓库
-    implementation(project(":pylon"))
-    // 发布到 Maven 后（示例坐标，需先在发布配置里设置好 group/version）：
-    // implementation("com.dk.pylon:pylon:0.1.0")
-}
-```
-
-当前源码仓库的 `settings.gradle.kts` 已经包含 `includeBuild("build-logic")`，因此不需要版本号；发布到 Maven / Gradle Plugin Portal 后，插件改为：
-
-```kotlin
-plugins {
-    id("com.dk.pylon") version "0.1.0"
+    implementation("com.dk.pylon:pylon:0.1.0")
 }
 ```
 
